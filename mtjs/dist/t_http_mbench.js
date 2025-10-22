@@ -3,8 +3,7 @@
 /*
 This example listens on port 6012 and runs ab (Apache Bench) to load it with requests.
 */
-async function run()
-{
+async function run() {
     await mtjs.asyncExecute("wrk -t10 -c400 -d2s  http://127.0.0.1:6012/");
     await mtjs.asyncExecute("ab -n 1000  -c 100   http://127.0.0.1:6012/");
     await mtjs.asyncExecute("ab -n 1000  -c 100 -k  http://127.0.0.1:6012/");
@@ -18,10 +17,10 @@ try {
     });
     serv.listen(6012);
     run().then((data) => {
-//        console.log("ab done", data);
+        //        console.log("ab done", data);
         serv.stop();
     });
-//#    mtjs.asyncExecute("ab -n 1000  -c 100   http://127.0.0.1:6012/")
+    //#    mtjs.asyncExecute("ab -n 1000  -c 100   http://127.0.0.1:6012/")
 }
 catch (e) {
     console.log("error in server " + e);
