@@ -60,7 +60,7 @@ namespace BroadcasterTree
         bool handleEvent(const REF_getter<Event::Base>& e);
 
         bool ServiceInit(const bcEvent::ServiceInit *e);
-        bool GetTransactions(const bcEvent::GetTransactions*e);
+        // bool GetTransactions(const bcEvent::GetTransactions*e);
         bool InvalidateRoot(const bcEvent::InvalidateRoot*e);
         bool MsgReply(const bcEvent::MsgReply* e, bool fromNetwork);
 
@@ -91,9 +91,9 @@ namespace BroadcasterTree
             XPASS;
         }
 
-        std::map<THASH_id, TRANSACTION_body>  transaction_pool_verified;
+        // std::map<THASH_id, TRANSACTION_body>  transaction_pool_verified;
 
-        bool is_working=false;
+        // bool is_working=false;
         REF_getter<root_data> root=NULL;
 
         REF_getter<bcEvent::ServiceInit> conf=nullptr;
