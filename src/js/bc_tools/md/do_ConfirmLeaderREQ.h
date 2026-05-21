@@ -23,14 +23,29 @@ namespace MsgData
         {
             MUTEX_INSPECTOR;
             Base::pack(b);
-            hb->pack(b);
+            b<<hb;
         }
         void unpack(inBuffer& b) final
         {
             MUTEX_INSPECTOR;
             Base::unpack(b);
-            hb->unpack2(b);
+            b>>hb;
         }
     };
 
 }
+inline outBuffer & operator<< (outBuffer& b,const REF_getter<MsgData::ConfirmLeaderREQ> &s)
+{
+    b<<1;
+    s->pack(b);
+    return b;
+}
+inline inBuffer & operator>> (inBuffer& b,  REF_getter<MsgData::ConfirmLeaderREQ> &s)
+{
+    auto ver=b.get_PN();
+    s=new MsgData::ConfirmLeaderREQ();
+    if(!s.valid())
+        s->unpack2(b);
+    return b;
+}
+
