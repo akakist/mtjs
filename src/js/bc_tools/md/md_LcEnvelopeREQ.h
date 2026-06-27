@@ -31,7 +31,6 @@ namespace MsgData
             Base::pack(b);
             b<<msg;
             b<<prev_lc;
-            b<<prev_lc;
         }
         void unpack(inBuffer& b) final
         {

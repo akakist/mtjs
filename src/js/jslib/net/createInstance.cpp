@@ -26,7 +26,7 @@
 #include "Events/System/timerEvent.h"
 #include "timers.h"
 #include "jsValueGuard.h"
-#include "md/md_GetUserStatusREQ.h"
+#include "md/md_GetUserNonceREQ.h"
 #include "js_tools.h"
 // #include ""
 
@@ -240,7 +240,7 @@ JSValue js_get_user_info(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     if (JS_ToFloat64(ctx, &to, argv[2]))
         return JS_ThrowInternalError(ctx, "timeout parse error");
 
-    REF_getter<MsgData::GetUserStatusREQ> rq = new MsgData::GetUserStatusREQ();
+    REF_getter<MsgData::GetUserNonceREQ> rq = new MsgData::GetUserNonceREQ();
     rq->user_address = address;
     rq->rnd.resize(10);
     RAND_bytes((unsigned char *)rq->rnd.data(), rq->rnd.size());
