@@ -3,10 +3,10 @@
 #include "md_LeaderCertificate.h"
 namespace MsgData
 {
-    struct GetUserNonceRSP: public Base
+    struct getAddressStateRSP: public Base
     {
 
-        GetUserNonceRSP():Base(msgid::GetUserNonceRSP)
+        getAddressStateRSP():Base(msgid::getAddressStateRSP)
         {
         }
         // BigInt balance;
@@ -37,22 +37,22 @@ namespace MsgData
 
         static Base* construct()
         {
-            return new GetUserNonceRSP();
+            return new getAddressStateRSP();
         }
     };
 
 }
-inline outBuffer & operator<< (outBuffer& b,const REF_getter<MsgData::GetUserNonceRSP> &s)
+inline outBuffer & operator<< (outBuffer& b,const REF_getter<MsgData::getAddressStateRSP> &s)
 {
     b<<1;
     s->pack(b);
     return b;
 }
-inline inBuffer & operator>> (inBuffer& b,  REF_getter<MsgData::GetUserNonceRSP> &s)
+inline inBuffer & operator>> (inBuffer& b,  REF_getter<MsgData::getAddressStateRSP> &s)
 {
     auto ver=b.get_PN();
     if(!s.valid())
-        s=new MsgData::GetUserNonceRSP();
+        s=new MsgData::getAddressStateRSP();
     s->unpack2(b);
     return b;
 }
