@@ -4,18 +4,20 @@
 Удалённая сборка: `<build-host>:~/mtjs` (`ssh <build-host> 'cd ~/mtjs && ...'`).
 
 ## Сборка и тесты
-- C++: `cd ~/mtjs/src/build && make -j16`
+- C++ (локально на маке): `cd mtjs/src/build && make -j8`
+- C++ (билд-хост, Linux): `ssh <build-host> 'cd ~/mtjs/src/build && make -j16'`
 - TS контракты: `cd ~/mtjs/src/js/tsi && ./r.sh` (tsc -b)
 - TS тесты: `cd ~/mtjs/src/js/ts && ./r.sh` (tsc -b)
 - Полный регресс: `cd /tmp/regress && ./b_run-all.sh` (26 тестов)
 - Кластер вручную: `cd /tmp/regress && ./restart2.sh` (10 нод, свежая БД), лог `cluster.log`
-- Правки — только через scp/ssh на билд-хост; локальной сборки нет.
+- Правки — в `mtjs/` (рабочая копия внутри workspace); сборка локальная на маке (`make -j8`).
+  На маке нужны Homebrew-зависимости; CMakeLists добавляет `/opt/homebrew/{include,lib}` (if(APPLE)).
 - Каждый тест с гранулами гонять на свежем кластере (иначе «x exists» из прошлого прогона).
 
 ### Тестовые ключи и genesis (НЕ в git — там приватные ключи)
 В репозитории их нет (`.gitignore`). В чистом клоне сгенерировать:
 ```bash
-cd ~/mtjs/src/build && make -j16          # даст keygen_genesis
+cd mtjs/src/build && make -j8             # даст keygen_genesis (локально)
 cd ../js/ts/dist
 ~/mtjs/src/build/bin/keygen_genesis --users 5 --nodes 10 \
   --out-genesis genesis.json --out-keys keys_test.json

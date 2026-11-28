@@ -37,7 +37,7 @@ bool subblock_take_stake(const REF_getter<BlockMetaFull>& mf, const NODE_id& n, 
 
 SB_result Node::Service::verify_subblock_sigs(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
                                const REF_getter<MsgData::HeartBeatREQ>& hb,
-                               const REF_getter<BlockMetaFull>& mf)
+                               const REF_getter<BlockMetaFull>& mf, bool check_only)
 {
     SB_result r;
     std::set<NODE_id> slashed;
@@ -113,7 +113,7 @@ SB_result Node::Service::verify_subblock_sigs(int round, int subblock, const rou
             r.committe_quorum_hash=h;
         }
     }
-    if(sign_by_me_committe_reqired)
+    if(sign_by_me_committe_reqired && !check_only)
     {
         process_offer( b->offer_hash,b, route,round, subblock);
     }
