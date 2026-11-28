@@ -70,6 +70,7 @@ const char *msgName(int id)
     case msgid::BlockStatusREQ: return "BlockStatusREQ";
     case msgid::SubBlock: return "SubBlock";
     case msgid::Round: return "Round";
+    case msgid::Slash: return "Slash";
     default:
         return "unknown";
     }

@@ -479,6 +479,7 @@ namespace bcEvent
         static Base *construct(const route_t &r) { return new GetPrevBlockRSP(r); }
         GetPrevBlockRSP(const REF_getter<MsgData::BlockAccepted2REQ> &_block, const route_t &r)
             : Base(bcEventEnum::GetPrevBlockRSP, r), block(_block) {}
+        /// @brief  заменить как договаривались
         REF_getter<MsgData::BlockAccepted2REQ> block;
         GetPrevBlockRSP(const route_t &r)
             : Base(bcEventEnum::GetPrevBlockRSP, r) {}

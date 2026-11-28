@@ -1,3 +1,4 @@
+#ifdef KALL
 #pragma once
 #include "md_Base.h"
 
@@ -65,3 +66,4 @@ inline inBuffer & operator>> (inBuffer& b,  REF_getter<MsgData::BlockDiffValidat
     s->unpack2(b);
     return b;
 }
+#endif

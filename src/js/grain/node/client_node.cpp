@@ -60,7 +60,7 @@ void Node::Service::apply_diffs(const THASH_id &att_hash, const route_t& route, 
     // Результат применения att_data пишется/ищется под ключом
     // blake2b_hash(att_data_hash+"result") — двойного применения нет.
     auto result_hash=blake2b_hash(att_hash.container+"result");
-    if(data_cache_get(result_hash).valid())
+    if(data_cache.find(result_hash)!=data_cache.end())
         return;
 
     Rollback roll;
@@ -81,18 +81,22 @@ void Node::Service::apply_diffs(const THASH_id &att_hash, const route_t& route, 
     _db_to_save db_local;
     auto new_root_hash=proceed_merkle_on_transaction_pool_hashers(root,db_local);
 
+    auto& bt=l_blocks[prev_root_hash_Z()];
+    bt.dumps[round][subblock]={new_root_hash,db_local};
+
+#ifdef KALL
     REF_getter<MsgData::BlockDiffValidateRSP> bdvrs=new MsgData::BlockDiffValidateRSP;
     bdvrs->node_validator=this_node_name;
     bdvrs->sig34.sign(my_sk_bls,new_root_hash.container);
     bdvrs->blockAcceptedHash=new_root_hash;
     bdvrs->round=round;
     bdvrs->subblock=subblock;
-
-    auto& bt=l_blocks[prev_root_hash_Z()];
-    bt.dumps[round][subblock]={new_root_hash,db_local};
-
     data_cache_add(result_hash,bdvrs.get());
     pass_NodeMsgRSP(bdvrs.get(),route);
+#else
+    // голос-дифф больше не шлём: маркер «диффы применены» (без payload)
+    data_cache[result_hash]={getNow().v,nullptr};
+#endif
 
 }
 bool Node::Service::BlockDiffValidateREQ(const MsgData::BlockDiffValidateREQ* r, const NODE_id & src_node, const route_t& route)
@@ -439,7 +443,9 @@ void Node::Service::process_offer(const THASH_id & offer, const REF_getter<MsgDa
                        base16::encode(blake2b_hash(z.second).container).substr(0,12) + " ";
             logNode("[DIAG leader diff] n=%zu %s", diffs.size(), dbg.c_str());
         }
-        rsp->att_data = t.att_data;
+        // rsp->att_data = t.att_data;
+
+        data_cache_add(t.att_data->getHash(),t.att_data.get());
 
         // ЗАМОК: не подписываем второй блок на той же высоте.
         if (block_lock.valid() && block_lock->heart_beat.valid()

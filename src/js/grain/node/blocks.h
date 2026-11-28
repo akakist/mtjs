@@ -26,7 +26,7 @@ namespace Node
 ///   * кворум > QUORUM% по стейку — флаги has_committe_quorum/has_noncommite_quorum.
 ///
 /// corrupt=true — субблок использовать нельзя: подписи или состав групп битые.
-SB_result verify_subblock_sigs(const REF_getter<MsgData::SubBlock>& b,
-                               const REF_getter<MsgData::HeartBeatREQ>& hb,
-                               const REF_getter<BlockMetaFull>& mf,
-                               Node::Service* ns);
+// SB_result verify_subblock_sigs(const REF_getter<MsgData::SubBlock>& b,
+//                                const REF_getter<MsgData::HeartBeatREQ>& hb,
+//                                const REF_getter<BlockMetaFull>& mf,
+//                                Node::Service* ns);

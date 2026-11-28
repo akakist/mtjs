@@ -23,7 +23,7 @@ namespace MsgData
         }
         /// TODO - нужно выкинуть контент tx_hashes att_data  diffs. deleted - нужен ли, у нас схема удаления сейчас работает без этого вроде
         REF_getter<BlockInfo> blockInfo;
-        REF_getter<attachment_data> att_data;
+        // REF_getter<attachment_data> att_data;
         blst_cpp::Signature sig;
         NODE_id node_validator;
 
@@ -39,7 +39,6 @@ namespace MsgData
             h.update(sig.serialize());
             h.update(node_validator.container);
 
-            att_data->update(h);
 
             h.update(std::to_string(round));
             h.update(std::to_string(subblock));
@@ -52,7 +51,7 @@ namespace MsgData
             Base::pack(b);
             b<<blockInfo;
             b<<sig;
-            b<<node_validator<<att_data;
+            b<<node_validator;
             b<<round<<subblock<<slash;
         }
         void unpack(inBuffer& b) final
@@ -61,7 +60,7 @@ namespace MsgData
             Base::unpack(b);
             b>>blockInfo;
             b>>sig;
-            b>>node_validator>>att_data;
+            b>>node_validator;
             b>>round>>subblock>>slash;
         }
         void sign(const blst_cpp::SecretKey &sk)
