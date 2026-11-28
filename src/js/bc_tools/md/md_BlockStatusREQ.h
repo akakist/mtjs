@@ -4,7 +4,9 @@
 #include "md_BlockAccepted2REQ.h"
 #include <map>
 #include "IUtils.h"
-
+#include "blockMeta.h"
+#include "blockMeta.h"
+#include "QUORUM.h"
 #define ROUND_DURATION 5000000
 struct SB_result
 {
@@ -20,11 +22,20 @@ struct SB_result
 
 namespace MsgData
 {
+    struct Slash: public Base
+    {
+        Slash():Base(msgid::Slash) {}
+        std::set<NODE_id> nodes;
+        void pack(outBuffer&){}
+        void unpack(inBuffer&){}
+        void update(Blake2bHasher& h)const {}
+    };
 
     /// Субблок: оффер лидера + подписи по нему.
     /// accepted_* — состояние ДО применения слэша, slash — ПОСЛЕ (локально посчитанный
     /// результат с сожжённым стейком эквивокаторов; кворум >67% всего стейка, слэшнутых не считаем).
     /// Лидер здесь не решает: он только собирает и рассылает агрегаты подписей.
+
     struct SubBlock: public Base
     {
         SubBlock():Base(msgid::SubBlock) {}
@@ -32,110 +43,123 @@ namespace MsgData
         int round=0;
         int subblock=0;
         THASH_id offer_hash;
-        std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>> accepted_by_committe;
-        std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>> double_signed_by_committe;
-        /// состояние ПОСЛЕ слэша (тот же BlockInfo, но post-slash корень)
+        THASH_id att_data_hash;
+        
+        std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>> accepted;
         std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>> slash;
-        std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>> double_signed_slash;
-        std::map<THASH_id,std::pair<blst_cpp::AggregateSignature, std::set<NODE_id> > > accepted_by_noncommitte;
-        std::map<THASH_id,std::pair<blst_cpp::AggregateSignature, std::set<NODE_id> > > double_signed_by_noncommitte;
         bool last=false;
-        THASH_id result_root_hash;
-        THASH_id att_hash;
+        // THASH_id result_root_hash;
+        // THASH_id att_hash;
+        void add_slashed(const THASH_id& blockAcceptedHash, const NODE_id& n, const blst_cpp::Signature& sig, BlockMetaFull* mf)
+        {
+            slash[blockAcceptedHash]->agg_sig.add(sig);
+            slash[blockAcceptedHash]->node_validators.insert(n);
+        }
 
-        void add_accepted_by_noncommitte(const THASH_id& blockAcceptedHash, const NODE_id& n, const blst_cpp::Signature& sig)
+        void add_accepted(const THASH_id& blockAcceptedHash, const NODE_id& n, const blst_cpp::Signature& sig, BlockMetaFull* mf)
         {
             // тот же вариант — это дубль, а не эквивокация
-            auto it=accepted_by_noncommitte.find(blockAcceptedHash);
-            if(it!=accepted_by_noncommitte.end() && it->second.second.count(n))
-                return;
-            // нода уже подписала ДРУГОЙ вариант — эквивокация
-            for(auto & z: accepted_by_noncommitte)
-                if(z.first!=blockAcceptedHash && z.second.second.count(n))
+            i128 stake;
+            THASH_id winner;
+            std::map<THASH_id, i128> stakes;
+            for(auto& z:accepted)
+            {
+                for(auto x: z.second->node_validators)
                 {
-                    auto & d=double_signed_by_noncommitte[blockAcceptedHash];
-                    if(d.second.count(n))
-                        return;   // дубль второй подписи
-                    d.first.add(sig);
-                    d.second.insert(n);
-                    return;
+                    stakes[z.first]+=mf->getPrevStake(x);
                 }
-            auto & b=accepted_by_noncommitte[blockAcceptedHash];
-            b.first.add(sig);
-            b.second.insert(n);
+            }
+            for(auto& z:stakes)
+            {
+                if(z.second> stake)
+                {
+                    stake=z.second;
+                    winner=z.first;
+                }
+            }
+            if(stake * 100 / mf->full_stake_committe > QUORUM)
+            {
+                if(blockAcceptedHash==winner)
+                {
+                    accepted[blockAcceptedHash]->agg_sig.add(sig);
+                    accepted[blockAcceptedHash]->node_validators.insert(n);
+                }
+            }
+            else
+            {
+                    accepted[blockAcceptedHash]->agg_sig.add(sig);
+                    accepted[blockAcceptedHash]->node_validators.insert(n);
+            }
+
         }
         // Эквивокация детектится ТОЛЬКО внутри одной мапы (acc/dbl).
         // accept и slash — разные мапы, поэтому нода, подписавшая и A, и B,
         // эквивокатором не считается.
-        void add_accepted_generic(std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>>& acc,
-                                  std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>>& dbl,
-                                  const REF_getter<MsgData::ValidateBlockRSP> &r,
-                                  const THASH_id& winner)
-        {
-            auto h=r->blockInfo->getHash();
-            // кворум уже набран: принимаем только подписи победившего хеша
-            if(!winner.container.empty() && winner != h)
-                return;
-            // тот же BlockInfo — это дубль, а не эквивокация
-            auto it=acc.find(h);
-            if(it!=acc.end() && it->second.valid() && it->second->node_validators.count(r->node_validator))
-                return;
-            // нода уже подписала ДРУГОЙ BlockInfo в этой же мапе — эквивокация
-            for(auto & z: acc)
-                if(z.first!=h && z.second.valid() && z.second->node_validators.count(r->node_validator))
-                {
-                    auto &d=dbl[h];
-                    if(!d.valid())
-                    {
-                        d=new MsgData::BlockAcceptedREQ();
-                        d->blockInfo=r->blockInfo;
-                    }
-                    if(d->node_validators.count(r->node_validator))
-                        return;   // дубль второй подписи
-                    d->node_validators.insert(r->node_validator);
-                    d->agg_sig.add(r->sig);
-                    return;
-                }
-            auto & b=acc[h];
-            if(!b.valid())
-                b=new MsgData::BlockAcceptedREQ();
-            b->blockInfo=r->blockInfo;
-            b->node_validators.insert(r->node_validator);
-            b->agg_sig.add(r->sig);
-        }
-        void add_accepted_by_committe(const REF_getter<MsgData::ValidateBlockRSP> &r, const THASH_id& winner)
-        {
-            add_accepted_generic(accepted_by_committe, double_signed_by_committe, r, winner);
-        }
-        void add_slash(const REF_getter<MsgData::ValidateBlockRSP> &r)
-        {
-            add_accepted_generic(slash, double_signed_slash, r, THASH_id());
-        }
+        // void add_accepted_generic(std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>>& acc,
+        //                           std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>>& dbl,
+        //                           const REF_getter<MsgData::ValidateBlockRSP> &r,
+        //                           const THASH_id& winner)
+        // {
+        //     auto h=r->blockInfo->getHash();
+        //     // кворум уже набран: принимаем только подписи победившего хеша
+        //     if(!winner.container.empty() && winner != h)
+        //         return;
+        //     // тот же BlockInfo — это дубль, а не эквивокация
+        //     auto it=acc.find(h);
+        //     if(it!=acc.end() && it->second.valid() && it->second->node_validators.count(r->node_validator))
+        //         return;
+        //     // нода уже подписала ДРУГОЙ BlockInfo в этой же мапе — эквивокация
+        //     for(auto & z: acc)
+        //         if(z.first!=h && z.second.valid() && z.second->node_validators.count(r->node_validator))
+        //         {
+        //             auto &d=dbl[h];
+        //             if(!d.valid())
+        //             {
+        //                 d=new MsgData::BlockAcceptedREQ();
+        //                 d->blockInfo=r->blockInfo;
+        //             }
+        //             if(d->node_validators.count(r->node_validator))
+        //                 return;   // дубль второй подписи
+        //             d->node_validators.insert(r->node_validator);
+        //             d->agg_sig.add(r->sig);
+        //             return;
+        //         }
+        //     auto & b=acc[h];
+        //     if(!b.valid())
+        //         b=new MsgData::BlockAcceptedREQ();
+        //     b->blockInfo=r->blockInfo;
+        //     b->node_validators.insert(r->node_validator);
+        //     b->agg_sig.add(r->sig);
+        // }
+        // void add_accepted_by_committe(const REF_getter<MsgData::ValidateBlockRSP> &r, const THASH_id& winner)
+        // {
+        //     add_accepted_generic(accepted_by_committe, double_signed_by_committe, r, winner);
+        // }
+        // void add_slash(const REF_getter<MsgData::ValidateBlockRSP> &r)
+        // {
+        //     add_accepted_generic(slash, double_signed_slash, r, THASH_id());
+        // }
+
         void pack(outBuffer& o) const final
         {
             MUTEX_INSPECTOR;
             Base::pack(o);
-            o<<offer_hash<<accepted_by_committe<<double_signed_by_committe
-             <<slash<<double_signed_slash
-             <<accepted_by_noncommitte<<double_signed_by_noncommitte<<last<<result_root_hash<<att_hash;
+            o<<round<<subblock<<accepted<<slash<<last<<offer_hash<<att_data_hash;
         }
         void unpack(inBuffer& o) final
         {
             MUTEX_INSPECTOR;
             Base::unpack(o);
-            o>>offer_hash>>accepted_by_committe>>double_signed_by_committe
-             >>slash>>double_signed_slash
-             >>accepted_by_noncommitte>>double_signed_by_noncommitte>>last>>result_root_hash>>att_hash;
+            o>>round>>subblock>>accepted>>slash>>last>>offer_hash>>att_data_hash;
         }
         void update(Blake2bHasher& h) const
         {
             h.update(offer_hash.container);
-            for(auto& z: accepted_by_committe)
-            {
-                h.update(z.first.container);
-                z.second->update(h);
-            }
-            for(auto& z: double_signed_by_committe)
+            h.update(att_data_hash.container);
+            h.update(std::to_string(round));
+            h.update(std::to_string(subblock));
+            h.update(std::to_string(last));
+            for(auto& z: accepted)
             {
                 h.update(z.first.container);
                 z.second->update(h);
@@ -145,32 +169,6 @@ namespace MsgData
                 h.update(z.first.container);
                 z.second->update(h);
             }
-            for(auto& z: double_signed_slash)
-            {
-                h.update(z.first.container);
-                z.second->update(h);
-            }
-            for(auto& z: accepted_by_noncommitte)
-            {
-                h.update(z.first.container);
-                h.update(z.second.first.serialize());
-                for(auto& xx: z.second.second)
-                {
-                    h.update(xx.container);
-                }
-            }
-            for(auto& z: double_signed_by_noncommitte)
-            {
-                h.update(z.first.container);
-                h.update(z.second.first.serialize());
-                for(auto& xx: z.second.second)
-                {
-                    h.update(xx.container);
-                }
-            }
-            h.update(std::to_string(last));
-            h.update(result_root_hash.container);
-            h.update(att_hash.container);
         }
     };
 

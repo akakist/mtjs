@@ -57,6 +57,8 @@
 #include "NodeGranuleIO.h"
 #include "CallStack.h"
 #include "CallContext.h"
+#include "Events/Tools/telnetEvent.h"
+#include "Events/System/Net/httpEvent.h"
 #include <rocksdb/db.h>
 #include <rocksdb/options.h>
 #include <rocksdb/write_batch.h>
@@ -92,10 +94,10 @@ bool Node::Service::on_startService(const systemEvent::startService *)
         sec.use_ssl = false;
         for (auto& z : http_granule_addr_)
             sendEvent(ServiceEnum::HTTP, new httpEvent::DoListen(z, sec, this));
-        sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(TIMER_STALE_CLEANUP, NULL, NULL, 60., this));
+        sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(TIMER_STALE_CLEANUP, NULL, NULL, 60.,(route_t) this));
         sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(TIMER_BLOCK_STATUS, NULL, NULL, 0.5, this));
         prev_block=load_last_block(db_state.get());
-        block_lock=load_signed_block(db_state.get());   // legacy-ключ
+        // block_lock=load_signed_block(db_state.get());   // legacy-ключ
         // loadCliVote();                                   // голоса cli (приоритетнее)
         root=getRoot(db_state.get(),prev_block);
         sendEvent(ServiceEnum::Scan, new bcEvent::ServiceInit(my_sk_bls, my_sk_ed, this_node_name, db_state, this));
@@ -489,7 +491,7 @@ bool Node::Service::on_CommandEntered(const telnetEvent::CommandEntered *e)
     if (match(go, e->command, tokens))
     {
 
-        sendEvent(ServiceEnum::Telnet, new telnetEvent::Reply(e->socketId, "if(match(go, e->command, tokens)) " + std::to_string(tokens.size()) + "\n", this));
+        sendEvent(ServiceEnum::Telnet, new telnetEvent::Reply(e->socketId, "if(match(go, e->command, tokens)) " + std::to_string(tokens.size()) + "\n",  this));
         if (tokens.size() == 2)
         {
             sendEvent(ServiceEnum::Telnet, new telnetEvent::Reply(e->socketId, "if(tokens.size()==2)\n", this));
@@ -628,8 +630,10 @@ bool Node::Service::NodeMsgRSP(const bcEvent::NodeMsgRSP *m)
     //     return PingRSP(static_cast<const MsgData::PingRSP *>(ee.get()), m->node_signer, m->route);
     case msgid::ValidateBlockRSP:
         return ValidateBlockRSP(static_cast<const MsgData::ValidateBlockRSP *>(ee.get()), m->node_signer, m->route);
+#ifdef KALL
     case msgid::BlockDiffValidateRSP:
         return BlockDiffValidateRSP(static_cast<const MsgData::BlockDiffValidateRSP *>(ee.get()), m->node_signer, m->route);
+#endif
     // case msgid::GetValidateBlockRSPRSP:
     //     return GetValidateBlockRSPRSP(static_cast<const MsgData::GetValidateBlockRSPRSP *>(ee.get()), m->node_signer, m->route);
     default:
@@ -1005,7 +1009,7 @@ bool Node::Service::verify_block_all(const REF_getter<MsgData::BlockAccepted2REQ
 
 
 
-
+/// @brief надо поменять как договаривались.
 bool Node::Service::GetPrevBlockREQ(const bcEvent::GetPrevBlockREQ *e)
 {
     MUTEX_INSPECTOR;
@@ -1086,12 +1090,6 @@ REF_getter<MsgData::Base> Node::Service::data_cache_get(const THASH_id &h)
     return it->second.second;
 }
 
-// void Node::Service::cacheBlockPayloads(const REF_getter<MsgData::attachment_data> &att)
-// {
-//     // att_data — единый payload (эмиты, награды, диффы, tx_hashes).
-//     if (att.valid())
-//         data_cache_add(REF_getter<MsgData::Base>(att.get()));
-// }
 
 void Node::Service::async_dl(const std::vector<THASH_id> &hashes,
                              const std::vector<std::string> &sources,
@@ -1224,21 +1222,14 @@ namespace
 /// есть ли уже подпись ноды в субблоке (в любой из групп)
 bool subblock_signed_by(const REF_getter<MsgData::SubBlock>& s, const NODE_id& n)
 {
-    for(auto& a: s->accepted_by_committe)
+    for(auto& a: s->accepted)
     {
-        if(!a.second.valid()) continue;
-        for(auto& v: a.second->node_validators)
-            if(v==n) return true;
-    }
-    for(auto& a: s->accepted_by_noncommitte)
-    {
-        for(auto& v: a.second.second)
-            if(v==n) return true;
+        return a.second->node_validators.count(n);
     }
     return false;
 }
 }
-
+#ifdef KALL
 std::vector<std::string> Node::Service::subblock_data_sources(const REF_getter<MsgData::SubBlock>& s, const REF_getter<BlockMetaFull>& mf)
 {
     std::vector<std::string> out;
@@ -1348,7 +1339,7 @@ void Node::Service::process_status_subblock(const THASH_id& offer_hash, int roun
         if(in_noncommittee && !att_hash.container.empty())
         {
             auto rh=blake2b_hash(att_hash.container+"result");
-            if(!data_cache_get(rh).valid())
+            if(data_cache.find(rh)==data_cache.end())
             {
                 act=ACT_APPLY;
                 need=att_hash;
@@ -1406,7 +1397,7 @@ void Node::Service::process_status_subblock(const THASH_id& offer_hash, int roun
     if(rit->second->finished)
         finalize_round(round,route);
 }
-
+#endif
 void Node::Service::finalize_round(int round, const route_t& route)
 {
     MUTEX_INSPECTOR;
@@ -1434,49 +1425,49 @@ void Node::Service::finalize_round(int round, const route_t& route)
     blst_cpp::AggregateSignature last_agg_diff;
     REF_getter<MsgData::BlockInfo> last_info=nullptr;
 
-    for(size_t i=0;i<rd->subblocks.size();i++)
-    {
-        auto& s=rd->subblocks[i];
-        SB_result vr=verify_subblock_sigs(round,(int)i,route,s,bt.block_status->hb,mf,true);
-        if(vr.corrupt)
-        {
-            logNode("finalize_round: subblock %zu offer=%s: битые подписи — ждём",
-                    i,s->offer_hash.str().c_str());
-            return;
-        }
-        if(!vr.has_committe_quorum || !vr.has_noncommite_quorum)
-        {
-            logNode("finalize_round: subblock %zu offer=%s: не собран (c=%d d=%d) — ждём",
-                    i,s->offer_hash.str().c_str(),(int)vr.has_committe_quorum,(int)vr.has_noncommite_quorum);
-            return;
-        }
-        auto cit=s->accepted_by_committe.find(vr.committe_quorum_hash);
-        auto dit=s->accepted_by_noncommitte.find(vr.non_committe_quorum_hash);
-        if(cit==s->accepted_by_committe.end() || dit==s->accepted_by_noncommitte.end())
-            return;
-        last_acc=cit->second;
-        last_info=last_acc->blockInfo;
-        last_diff_validators=dit->second.second;
-        last_agg_diff=dit->second.first;
+    // for(size_t i=0;i<rd->subblocks.size();i++)
+    // {
+    //     auto& s=rd->subblocks[i];
+    //     SB_result vr=verify_subblock_sigs(round,(int)i,route,s,bt.block_status->hb,mf,true);
+    //     if(vr.corrupt)
+    //     {
+    //         logNode("finalize_round: subblock %zu offer=%s: битые подписи — ждём",
+    //                 i,s->offer_hash.str().c_str());
+    //         return;
+    //     }
+    //     if(!vr.has_committe_quorum || !vr.has_noncommite_quorum)
+    //     {
+    //         logNode("finalize_round: subblock %zu offer=%s: не собран (c=%d d=%d) — ждём",
+    //                 i,s->offer_hash.str().c_str(),(int)vr.has_committe_quorum,(int)vr.has_noncommite_quorum);
+    //         return;
+    //     }
+    //     auto cit=s->accepted_by_committe.find(vr.committe_quorum_hash);
+    //     auto dit=s->accepted_by_noncommitte.find(vr.non_committe_quorum_hash);
+    //     if(cit==s->accepted_by_committe.end() || dit==s->accepted_by_noncommitte.end())
+    //         return;
+    //     last_acc=cit->second;
+    //     last_info=last_acc->blockInfo;
+    //     last_diff_validators=dit->second.second;
+    //     last_agg_diff=dit->second.first;
 
-        if(bt.dumps.count(round) && bt.dumps[round].count((int)i))
-            merged.add(bt.dumps[round][(int)i].second);   // поздние перезаписывают
-    }
+    //     if(bt.dumps.count(round) && bt.dumps[round].count((int)i))
+    //         merged.add(bt.dumps[round][(int)i].second);   // поздние перезаписывают
+    // }
 
-    if(!last_info.valid() || !last_acc.valid())
-        return;
+    // if(!last_info.valid() || !last_acc.valid())
+    //     return;
 
-    if(last_info->heart_beat->prev_root_hash_1!=prev_root_hash_Z())
-    {
-        logNode("finalize_round: stale base %s != local %s — ignore",
-                last_info->heart_beat->prev_root_hash_1.str().c_str(),prev_root_hash_Z().str().c_str());
-        return;
-    }
-    if(prev_block.valid() && prev_block->blockAcceptedREQ->blockInfo->new_root_hash1==last_info->new_root_hash1)
-    {
-        logNode("finalize_round: block %s уже применён — ignore",last_info->new_root_hash1.str().c_str());
-        return;
-    }
+    // if(last_info->heart_beat->prev_root_hash_1!=prev_root_hash_Z())
+    // {
+    //     logNode("finalize_round: stale base %s != local %s — ignore",
+    //             last_info->heart_beat->prev_root_hash_1.str().c_str(),prev_root_hash_Z().str().c_str());
+    //     return;
+    // }
+    // if(prev_block.valid() && prev_block->blockAcceptedREQ->blockInfo->new_root_hash1==last_info->new_root_hash1)
+    // {
+    //     logNode("finalize_round: block %s уже применён — ignore",last_info->new_root_hash1.str().c_str());
+    //     return;
+    // }
 
     // применяем собранный батч как в BlockStore
     db_to_save_Z.add(merged);
@@ -1571,10 +1562,10 @@ bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_
             offers.reserve(round_it->second->subblocks.size());
             for(auto& s: round_it->second->subblocks)
                 offers.push_back(s->offer_hash);
-            for(auto& h: offers)
+            // for(auto& h: offers)
             /// TODOY: пока не выкинуто: process_status_subblock делает async_dl (догрузку)
             /// и apply_diffs для не-комитета; в verify_subblock_sigs — только process_offer комитета.
-                process_status_subblock(h,mf->round,route);
+                // process_status_subblock(h,mf->round,route);
         }
     }
     return true;
@@ -1659,6 +1650,29 @@ void Node::Service::broadcastCurrentBlockStatus(bool round_finished)
     // TODOZ(5): сделано — кворум считается в ValidateBlockRSP при добавлении подписи;
     // если набран, принимаются только подписи победившего хеша (см. leader_node.cpp).
     
+    // bool committe_consensus=false;
+    // i128 maxstake;
+    // THASH_id winner;
+    // for(auto& s:b->accepted)
+    // {
+    //     i128 stake;
+    //     for(auto &z: s.second->node_validators)
+    //     {
+    //         if(mf->isMemberCommitte(z))
+    //             stake+=mf->getPrevStake(z);
+    //     }
+    //     if(stake>maxstake)
+    //     {
+    //         maxstake=stake;
+    //         winner=s.first;
+    //     }
+    // }
+    // std::set<NODE_id> slashed;
+    // if((maxstake*100)/mf->full_stake_committe > QUORUM)
+    //     committe_consensus=true;
+
+    // for()
+#ifdef KALL    
     {
         auto round_it=bt.block_status->rounds.find(mf->round);
         if(round_it!=bt.block_status->rounds.end())
@@ -1692,7 +1706,7 @@ void Node::Service::broadcastCurrentBlockStatus(bool round_finished)
             }
         }
     }
-
+#endif
     broadcast_MsgEvent_via_broadcaster(bt.block_status.get(), mf->tree_all_nodes);
 }
 
