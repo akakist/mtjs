@@ -7,6 +7,12 @@
 #include "md_BlockAcceptedREQ.h"
 namespace MsgData
 {
+    /// @brief  BlockAccepted2REQ = prev_block: сертификат (BlockAcceptedREQ) + дифф-серт.
+    /// TODOY: согласен — по сути BlockAccepted2REQ это BlockAcceptedREQ + дифф-серт.
+    /// В блокстатусе уже лежит подписанный BlockAcceptedREQ (BlockInfo + валидаторы + agg_sig),
+    /// и при переходе на одну мапу `accepted` он же и будет prev_block.
+    /// Пока оставлено как есть: node_diff_validators/agg_diff_sig используются
+    /// verify_block_all (sync) и commitFinalBlock, поэтому их убирать отдельным шагом.
     struct BlockAccepted2REQ: public Base
     {
 

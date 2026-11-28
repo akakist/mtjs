@@ -86,21 +86,15 @@ namespace Node
     enum timers
     {
         TIMER_PERIODIC_CLOCK = 0 ,
-        ALARM_START_BLOCK = 1,
         ALARM_do_request_for_tx  = 2,
-        TIMER_GetTxREQ = 3,
         ALARM_Ping  = 4,
         // TIMER_GetTxFromLeader,
         ALARM_SYNC_WATCHDOG,
         TIMER_REPORT_MEM,
-        TIMER_BlockDiffValidateREQ,
-        TIMER_BlockDBStore,
         TIMER_STALE_CLEANUP,
         TIMER_BLOCK_STATUS,   // периодическая рассылка статуса лидером (200 мс)
         // TIMER_BLOCK_EXPIRED,
-        ALARM_GetValidateBlockRSP,
         ALARM_DL_TIMEOUT,   // шаг 3: повтор сбора сертификата 2/3
-        ALARM_TX_SENT,               // страховка: вернуть tx из sent в пул
 
     };
     class Service:
@@ -171,7 +165,6 @@ namespace Node
 
 
 
-        bool isNodeGreater(const NODE_id& nodeLeft, const NODE_id& nodeRight, const REF_getter<BlockMetaFull>& meta);
 
         void mark_activity(const std::set<NODE_id>& alive_set, Rollback* roll, TIME_mks block_timestamp);
 
@@ -465,7 +458,7 @@ namespace Node
         void apply_diffs(const THASH_id &att_hash, const route_t& route, int round, int subblock);
         SB_result verify_subblock_sigs(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
                                const REF_getter<MsgData::HeartBeatREQ>& hb,
-                               const REF_getter<BlockMetaFull>& mf);
+                               const REF_getter<BlockMetaFull>& mf, bool check_only=false);
 
     };
 

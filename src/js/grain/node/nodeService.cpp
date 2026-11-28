@@ -222,16 +222,9 @@ std::vector<REF_getter<MsgData::TX>> Node::Service::collectTx()
     return out;
 }
 
-static TreeNode filter_tree(const std::vector<NodeElement>& vne, const std::set<NODE_id>& alive)
-{
-    std::vector<NodeElement> filtered;
-    for (auto& n : vne)
-        if (alive.count(n.name))
-            filtered.push_back(n);
-    if (filtered.empty())
-        filtered = vne;   // все мертвы — buildTree требует непустой
-    return buildTree(filtered);
-}
+
+// TODOY: сделано — фильтрация дерева рассылки по «живым» убрана совсем.
+// Сейчас рассылка идёт по всему vne; вернуть можно, если понадобится.
 bool Node::Service::on_timer(const timerEvent::TickTimer *e)
 {
     MUTEX_INSPECTOR;
@@ -304,101 +297,6 @@ bool Node::Service::on_alarm(const timerEvent::TickAlarm *e)
         root=getRoot(db_state.get(),prev_block);
         return true;
     }
-    case timers::TIMER_GetTxREQ:
-    {
-        if(sync_in_progress)
-        {
-            return true;
-        }
-        auto &bt = l_blocks[prev_root_hash_Z()];
-        THASH_id hb_hash;
-        hb_hash.container=e->data->container;
-        MsgData::HeartBeatREQ* hb=dynamic_cast<MsgData::HeartBeatREQ*> (e->cookie.get());
-        if(!hb)
-        throw CommonError("if(!hb)");
-
-        // кворум есть — больше не шлём; дальше только финальное окно TIMER_GetTxRSP
-        return true;
-    }
-    case timers::ALARM_START_BLOCK:
-    {
-        // Кворум GetTx больше не нужен: тх — это мемпул, блок валидируется позже.
-        // Аларм стартует от пинга (100 мс) и перевзводится на 10 мс приходом тх,
-        // но не позже дедлайна раунда.
-        return true;
-    }
-    case TIMER_BlockDBStore:
-    {
-        
-
-        auto r=dynamic_cast<MsgData::BlockDBStore*>(e->cookie.get());
-
-        if(!r)
-            throw CommonError("!r BlockDBStore");
-        auto & bt= l_blocks[prev_root_hash_Z()];
-
-        auto h=r->blockAccepted2REQ->blockAcceptedREQ->getHash();
-        // logNode("alarm hash from coookie %s",h.str().c_str());
-        THASH_id hd;
-        hd.container=e->data->container;
-    // logNode("alarm hash from data %s",hd.str().c_str());
-
-        return true;
-    }
-    break;
-    case TIMER_BlockDiffValidateREQ:
-    {
-        auto & bt= l_blocks[prev_root_hash_Z()];
-        auto r=dynamic_cast<MsgData::BlockDiffValidateREQ*>(e->cookie.get());
-        if(!r)
-            throw CommonError("!r BlockDiffValidateREQ");
-        auto mf=getMetaFull();
-        // auto h=r->blockAcceptedREQ->blockInfo->getHash();
-        // if(bt.is_ValidateBlockRSP_m_quorum(h,mf.get()))
-        // {
-        //     // Тестовый fault-injection: лидер собрал 2/3 подписей, но не
-        //     // разослал BDV (имитация падения в окне достройки). Только для
-        //     // отладки смены раунда, в обычном режиме env не выставлен.
-        //     if (getenv("MTJS_TEST_FREEZE_LEADER"))
-        //     {
-        //         const char* fe = getenv("MTJS_TEST_FREEZE_EPOCH");
-        //         const long long fe_min = fe ? atoll(fe) : 0;
-        //         const long long fe_cur = r->blockAcceptedREQ->blockInfo->heart_beat->new_epoch;
-        //         // замораживаем только ИСХОДНОГО лидера блока (собрал свои
-        //         // подписи), а не достройщика по сертификату
-        //         const bool is_proposer =
-        //             r->blockAcceptedREQ->blockInfo->heart_beat->node_leader == this_node_name;
-        //         if (fe_cur >= fe_min && is_proposer)
-        //         {
-        //             // одноразовый триггер: маркер удаляет только тот, кто
-        //             // реально замораживается (иначе его съест достройщик)
-        //             const char* once = "/tmp/regress/MTJS_FREEZE_ONCE";
-        //             if (access(once, F_OK) == 0 && unlink(once) == 0)
-        //             {
-        //                 logNode("TEST: freeze before BDV epoch=%lld root=%s",
-        //                         fe_cur, r->blockAcceptedREQ->blockInfo->new_root_hash1.str().c_str());
-        //                 fflush(stdout);
-        //                 raise(SIGSTOP);
-        //             }
-        //         }
-        //     }
-        //     TreeNode all_tree = mf->tree_all_nodes;  // полный vne — чтобы дифф подписывали все живые по активности
-        //     broadcast_MsgEvent_via_broadcaster(r, all_tree);
-        //     bt.ValidateBlockRSP_m[h].clear();
-
-        // }
-        return true;
-    }
-    break;        
-
-    case timers::ALARM_TX_SENT:
-    {
-        // страховка: если блок так и не случился, возвращаем tx в доступные
-        THASH_id h;
-        h.container = e->data->container;
-        tx_sent.erase(h);
-        return true;
-    }
     case timers::ALARM_DL_TIMEOUT:
     {
         int64_t id = atoll(e->data->container.c_str());
@@ -410,38 +308,6 @@ bool Node::Service::on_alarm(const timerEvent::TickAlarm *e)
             logNode("[dl] task=%lld timeout", (long long)id);
             if (done) done(false);
         }
-        return true;
-    }
-    case timers::ALARM_GetValidateBlockRSP:
-    {
-        // Шаг 3: периодический пересчёт собранных голосов + ре-броадкаст
-        // запроса. Замок не снимаем и новый блок не предлагаем, пока
-        // доказательств нет.
-        // if (!cert_collecting) return true;
-        // if (sync_in_progress)
-        // {
-        //     logNode("cert: sync started — stop epoch=%lld", (long long)cert_collect.epoch);
-        //     cert_collecting = false;
-        //     return true;
-        // }
-        // if (cert_collect.epoch != epoch_current())
-        // {
-        //     logNode("cert: epoch moved %lld -> %lld — stop",
-        //             (long long)cert_collect.epoch, (long long)epoch_current());
-        //     cert_collecting = false;
-        //     return true;
-        // }
-        // if (getMetaFull()->leader().name!=this_node_name)
-        // {
-        //     logNode("cert: not leader anymore — stop epoch=%lld", (long long)cert_collect.epoch);
-        //     cert_collecting = false;
-        //     return true;
-        // }
-        // // broadcastCertReq();
-        // // finishCertCollection();
-        // if (cert_collecting)
-        //     sendEvent(ServiceEnum::Timer,
-        //               new timerEvent::ResetAlarm(ALARM_GetValidateBlockRSP, NULL, NULL, 0.5, this));
         return true;
     }
 
@@ -913,7 +779,6 @@ void Node::Service::do_request_for_transactions(MsgData::HeartBeatREQ* hb, const
 
     // GetTx только к живым (после стадии пинга bt.alive собран)
     auto &bt = l_blocks[prev_root_hash_Z()];
-    // TreeNode tx_tree = filter_tree(meta->vne, bt.alive);
     broadcast_MsgEvent_via_broadcaster(rt.get(), meta->tree_all_nodes);
 }
 
@@ -1091,20 +956,12 @@ void Node::Service::calc_fee_rewards_nodes(b_params &b, const REF_getter<MsgData
 }
 
 #include <stdlib.h>
-bool Node::Service::isNodeGreater(const NODE_id &nodeLeft, const NODE_id &nodeRight, const REF_getter<BlockMetaFull>& m)
-{
-    MUTEX_INSPECTOR;
-    auto itL=m->position_of_node.find(nodeLeft);
-    if(itL == m->position_of_node.end())
-        throw CommonError("if(itL == m->position_of_node.end()) %s", nodeLeft.container.c_str());
-    auto itR=m->position_of_node.find(nodeRight);
-    if(itR == m->position_of_node.end())
-        throw CommonError("if(itR == m->position_of_node.end()) %s", nodeRight.container.c_str());
-    return itL->second < itR->second;
-}
+// TODOU: сделано — isNodeGreater не используется, удалён.
+// (сравнение по позиции в дереве делает mark_activity/filter через position_of_node)
 bool Node::Service::verify_block_all(const REF_getter<MsgData::BlockAccepted2REQ> &lc)
 {
-    /// проверка сертификата лидера
+    /// Проверка prev_block: кворум >67% по node_diff_validators + агрегат над hash(BlockInfo).
+    /// BlockInfo содержит att_data_hash и new_root_hash1 — проверяются и хеш аттача, и корень.
     if(!lc.valid())
         return false;
     {
@@ -1580,7 +1437,7 @@ void Node::Service::finalize_round(int round, const route_t& route)
     for(size_t i=0;i<rd->subblocks.size();i++)
     {
         auto& s=rd->subblocks[i];
-        SB_result vr=verify_subblock_sigs(round,(int)i,route,s,bt.block_status->hb,mf);
+        SB_result vr=verify_subblock_sigs(round,(int)i,route,s,bt.block_status->hb,mf,true);
         if(vr.corrupt)
         {
             logNode("finalize_round: subblock %zu offer=%s: битые подписи — ждём",
@@ -1705,6 +1562,8 @@ bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_
     // ── субблоки текущего раунда: подписи, догрузка данных, действие ────
     // Данные, которых нет в кеше, тянем через async_dl и возвращаемся сюда же.
     {
+        /// TODOY: сделано — тут остаётся только отдача тх и вызов verify_subblock_sigs.
+        /// (process_status_subblock пока нужен: в нём async_dl и apply_diffs для не-комитета)
         auto round_it=bt.block_status->rounds.find(mf->round);
         if(round_it!=bt.block_status->rounds.end())
         {
@@ -1713,6 +1572,8 @@ bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_
             for(auto& s: round_it->second->subblocks)
                 offers.push_back(s->offer_hash);
             for(auto& h: offers)
+            /// TODOY: пока не выкинуто: process_status_subblock делает async_dl (догрузку)
+            /// и apply_diffs для не-комитета; в verify_subblock_sigs — только process_offer комитета.
                 process_status_subblock(h,mf->round,route);
         }
     }
@@ -1808,9 +1669,9 @@ void Node::Service::broadcastCurrentBlockStatus(bool round_finished)
                 auto sent_flag=blake2b_hash(s->offer_hash.container+"att_data_sent");
                 if(data_cache.find(sent_flag)!=data_cache.end())
                     continue;   // уже рассылали
-                /// TODOY: смотри - мы вызываем verify_subblock_sigs , которая вызывает функции ноды.
-                /// предлагаю сделать параметр фильтр - не вызывать функции, check_оnly
-                SB_result vr=verify_subblock_sigs(mf->round,(int)si,route_t(),s,bt.block_status->hb,mf);
+                /// TODOY: сделано — добавлен bool check_only; здесь verify_subblock_sigs(..., true),
+                /// т.е. только проверка, без исполнения оффера/диффов.
+                SB_result vr=verify_subblock_sigs(mf->round,(int)si,route_t(),s,bt.block_status->hb,mf,true);
                 if(vr.corrupt || !vr.has_committe_quorum)
                     continue;
                 auto it=s->accepted_by_committe.find(vr.committe_quorum_hash);
@@ -1824,7 +1685,8 @@ void Node::Service::broadcastCurrentBlockStatus(bool round_finished)
 
                 REF_getter<MsgData::BlockDiffValidateREQ> bdv=new MsgData::BlockDiffValidateREQ(att);
                 broadcast_MsgEvent_via_broadcaster(bdv.get(), mf->tree_all_nodes);
-                /// TODOY: есть функция data_cache_add для этого.
+                // TODOY: data_cache_add пропускает null (p.valid()), а тут нужен флаг без payload —
+                // поэтому пишем в data_cache напрямую.
                 data_cache[sent_flag]={getNow().v,nullptr};   // флаг «отправлено»
                 logNode("[blockstatus] кворум комитета — бродкаст диффов att=%s",att_hash.str().c_str());
             }
@@ -2373,7 +2235,7 @@ void Node::Service::logNode(const char *fmt, ...)
     {
         va_list ap;
         va_start(ap, fmt);
-        fprintf(stdout, "%lf [Node] [%s] [%s] [%ld] ", double(iUtils->getNow().v) / 1000000., this_node_name.container.c_str(), prev_root_hash_Z().str().c_str(), ep);
+        fprintf(stdout, "%lf [Node] [%s] [%s] [%lld] ", double(iUtils->getNow().v) / 1000000., this_node_name.container.c_str(), prev_root_hash_Z().str().c_str(), (long long)ep);
         vfprintf(stdout, fmt, ap);
         fprintf(stdout, "\n");
         va_end(ap);
@@ -2385,7 +2247,7 @@ void Node::Service::logNode(const char *fmt, ...)
         FILE *f = fopen(pn.c_str(), "a");
         if (f)
         {
-            fprintf(f, "%lf [Node] [%s] [%s] [%ld] ", double(iUtils->getNow().v) / 1000000., this_node_name.container.c_str(), prev_root_hash_Z().str().c_str(), ep);
+            fprintf(f, "%lf [Node] [%s] [%s] [%lld] ", double(iUtils->getNow().v) / 1000000., this_node_name.container.c_str(), prev_root_hash_Z().str().c_str(), (long long)ep);
             vfprintf(f, fmt, ap);
             fprintf(f, "\n");
             fclose(f);

@@ -4,6 +4,9 @@
 #include "md_attachment_data.h"
 namespace MsgData
 {
+    /// BlockInfo — то, что подписывают все валидаторы (и комитет, и не-комитет):
+    /// new_root_hash1 (корень состояния), att_data_hash (attachment_data, считается в execute_tx),
+    /// offer_hash (оффер лидера) и heart_beat раунда. hash(BlockInfo) = сертификат состояния.
     struct BlockInfo: public Base
     {
 

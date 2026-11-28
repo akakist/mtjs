@@ -102,7 +102,7 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
         auto sb=round_ref->getOrCreateSubblock(r->subblock);
         // TODOZ(5): сделано — кворум считается до добавления. Если он набран,
         // принимаются только подписи победившего хеша (добавление фильтрует).
-        SB_result vr=verify_subblock_sigs(r->round, r->subblock, route, sb, bt.block_status->hb, mf);
+        SB_result vr=verify_subblock_sigs(r->round, r->subblock, route, sb, bt.block_status->hb, mf, true);
         THASH_id winner = vr.has_committe_quorum ? vr.committe_quorum_hash : THASH_id();
         // accept (состояние до слэша) или slash (после) — по флагу в самом голосе
         if(r->slash)

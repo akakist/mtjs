@@ -6,6 +6,10 @@
 #include "blst_cp.h"
 namespace MsgData
 {
+    /// Сертификат: BlockInfo + кто подписал (node_validators) + агрегат (agg_sig).
+    /// Хеш att_data лежит в blockInfo->att_data_hash — посчитан в execute_tx.
+    /// Комитет и не-комитет подписывают ОДИН BlockInfo, поэтому в субблоке одна мапа accepted.
+    /// Кворум: >67% стейка комитета И >67% всего стейка по одному и тому же хешу.
     struct BlockAcceptedREQ: public Base
     {
 
