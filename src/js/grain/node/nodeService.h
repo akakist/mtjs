@@ -147,7 +147,7 @@ namespace Node
 
         bool BlockDiffValidateREQ(const MsgData::BlockDiffValidateREQ* r, const NODE_id & src_node, const route_t& route);
         // bool BlockDiffValidateREQ_sync(const MsgData::BlockDiffValidateREQ* r, const NODE_id & src_node, const route_t& route);
-        bool BlockDiffValidateRSP(const MsgData::BlockDiffValidateRSP* r, const NODE_id & src_node, const route_t& route);
+        // bool BlockDiffValidateRSP(const MsgData::BlockDiffValidateRSP* r, const NODE_id & src_node, const route_t& route);
 
         // шаг 3: запрос/ответ сертификата 2/3 за высоту
         
@@ -292,7 +292,7 @@ namespace Node
         /// (голос за оффер → кворум комитета → apply диффов → кворум диффов → финал),
         /// догрузка отсутствующих данных через async_dl.
         /// Ищет субблок по offer_hash в актуальном block_status; attempt — защита от зацикливания.
-        void process_status_subblock(const THASH_id& offer_hash, int round, const route_t& route, int attempt=1);
+        // void process_status_subblock(const THASH_id& offer_hash, int round, const route_t& route, int attempt=1);
         /// Записать финальный блок в БД и переключить prev_block (общий хвост с BlockDBStore).
         void commitFinalBlock(const REF_getter<MsgData::BlockAccepted2REQ>& ba2,
                               const std::vector<THASH_id>& tx_hashes,
@@ -329,14 +329,16 @@ namespace Node
         // другому лидеру. Держим 2 последние эпохи — отвечать нужно и после
         // применения блока (часть комитета к моменту сбора уже применила).
         std::map<int64_t, REF_getter<MsgData::ValidateBlockRSP>> my_signed_rsp;
+#ifdef KALL
         // наши diff-голоса (ba_hash+sig), чтобы отдавать их после рестарта/в статусе
         std::map<int64_t, REF_getter<MsgData::BlockDiffValidateRSP>> my_diff_rsp;
+#endif
         // hb чужого лидера, виденный в PingREQ: признак, что на высоте был
         // подписан блок, даже если мы сами ValidateBlockREQ не получали.
         std::map<int64_t, REF_getter<MsgData::HeartBeatREQ>> seen_hb;
 
         
-        void unlockRoundLocal(int64_t epoch, const THASH_id& base);
+        // void unlockRoundLocal(int64_t epoch, const THASH_id& base);
 
         int64_t node_start_timestamp=0;
         int64_t clock_lag_us_ = 0;              // тестовый сдвиг часов ноды (мкс, со знаком)
@@ -456,9 +458,13 @@ namespace Node
         
 
         void apply_diffs(const THASH_id &att_hash, const route_t& route, int round, int subblock);
-        SB_result verify_subblock_sigs(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
+        bool verify_subblock_sigs(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
                                const REF_getter<MsgData::HeartBeatREQ>& hb,
                                const REF_getter<BlockMetaFull>& mf, bool check_only=false);
+        void subblock_process(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
+                               const REF_getter<MsgData::HeartBeatREQ>& hb,
+                               const REF_getter<BlockMetaFull>& mf);
+
 
     };
 
