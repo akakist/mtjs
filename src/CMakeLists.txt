@@ -22,6 +22,29 @@ else()
 
 endif()
 
+# macOS: Homebrew prefixes (zstd/lz4/rocksdb и т.п. лежат в /opt/homebrew на Apple Silicon).
+if(APPLE)
+    include_directories(SYSTEM /opt/homebrew/include)   # заголовки зависимостей — без их варнингов
+    link_directories(/opt/homebrew/lib)
+    # ranlib на маке шумит «has no symbols» из-за пустых TU — гасим через обёртку
+    set(CMAKE_RANLIB "${CMAKE_SOURCE_DIR}/ranlib_quiet.sh" CACHE FILEPATH "quiet ranlib" FORCE)
+    set(CMAKE_AR "${CMAKE_SOURCE_DIR}/ar_quiet.sh" CACHE FILEPATH "quiet ar" FORCE)
+    # Clang: VLA в C++ — расширение, не хотим видеть
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-vla-cxx-extension>)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-deprecated-declarations>)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-unused-parameter>)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-unused-variable>)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-unused-function>)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-sign-compare>)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-missing-field-initializers>)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-tautological-constant-out-of-range-compare>)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-nonportable-include-path>)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-c++20-extensions>)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-integer-overflow>)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-c99-designator>)
+    add_compile_options($<$<COMPILE_LANGUAGE:C>:-Wno-format>)
+endif()
+
     include(CTest)
 
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib/)
