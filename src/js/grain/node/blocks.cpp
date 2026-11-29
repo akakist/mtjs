@@ -21,6 +21,7 @@
 #include "cells.h"
 #include "proceed_merkle_on_transaction_pool_hashers.h"
 #include <vector>
+#include <set>
 
 namespace
 {
@@ -56,41 +57,21 @@ void Node::Service::apply_slash(const REF_getter< MsgData::Slash>&s , const rout
     if(!st.valid())
         throw CommonError("apply_slash: no bc_state");
 
-    // ── аттач берём из accepted[winner] и копируем ───────────────────────
-    // Исходный attachment_data лежит в кеше под своим хешем и на него ссылается
-    // accepted[winner]; мутировать его нельзя, иначе поедет хеш accept-варианта.
+    // ── субблок раунда (нужен offer_hash для BlockInfo) ──────────────────
     auto rit=bt.block_status->rounds.find(round);
     if(rit==bt.block_status->rounds.end() || subblock<0 || subblock>=(int)rit->second->subblocks.size())
         throw CommonError("apply_slash: round=%d subblock=%d not found", round, subblock);
     auto& sb=rit->second->subblocks[subblock];
 
-    // winner — вариант с максимальным стейком комитета
-    i128 maxstake=i128(0);
-    THASH_id winner;
-    for(auto& z: sb->accepted)
-    {
-        i128 stake=i128(0);
-        for(auto& v: z.second->node_validators)
-            if(mf->isMemberCommitte(v)) stake+=mf->getPrevStake(v);
-        if(stake>maxstake) { maxstake=stake; winner=z.first; }
-    }
-    auto acc_it=sb->accepted.find(winner);
-    if(acc_it==sb->accepted.end() || !acc_it->second.valid() || !acc_it->second->blockInfo.valid())
-        throw CommonError("apply_slash: no accepted winner (round=%d subblock=%d)", round, subblock);
-    const THASH_id src_att_hash=acc_it->second->blockInfo->att_data_hash;
-    auto d=data_cache_get(src_att_hash);
-    auto* src=dynamic_cast<MsgData::attachment_data*>(d.get());
-    if(!src)
-        // аттач исполнения обязан быть в кеше: слэш делается уже после разбора
-        // субблока, значит оффер исполнен и его att_data закеширован
-        throw CommonError("apply_slash: att_data %s not in cache", src_att_hash.str().c_str());
-
+    // Базовый аттач не нужен: слэш — самостоятельный переход состояния,
+    // его att_data_hash сам по себе участвует в сравнении BlockInfo при консенсусе.
+    // Не копируем: слэш — отдельный переход состояния, значит отдельный att_data
+    // (каждая новая стадия субблока приносит свой аттач в отчёт).
+    // В нём только эмиты слэша и его диффы — дельта от accept-состояния.
     REF_getter<MsgData::attachment_data> att=new MsgData::attachment_data();
-    att->blockRoot = src->blockRoot;
-    att->fees      = src->fees;
-    att->rewards   = src->rewards;
-    att->tx_hashes = src->tx_hashes;
-    att->diffs     = src->diffs;    // диффы исполнения оффера
+
+    // ячейки, которые меняет слэш: их новые буферы пойдут в диффы аттача
+    std::set<std::string> touched;
 
     for(auto& n: s->nodes)
     {
@@ -108,15 +89,21 @@ void Node::Service::apply_slash(const REF_getter< MsgData::Slash>&s , const rout
             if(u.valid())
             {
                 u->staked_in.erase(n);
+                touched.insert(u->getDbId());
                 auto act=cells::getActivityNoCreate(root.get(), db_state.get(), u->getDbId(), nullptr, ts);
                 if(act.valid())
+                {
                     act->update_time(ts, nullptr);
+                    touched.insert(act->getDbId());
+                }
             }
         }
 
         const i128 burned=node->burn_all_stake();
         st->total_stake-=burned;
         st->total_supply-=burned;
+        touched.insert(node->getDbId());
+        touched.insert(st->getDbId());
 
         // эмит слэша — тот же формат, что и остальные блочные эмиты
         att->blockRoot.emits.push_back({"slash",
@@ -126,15 +113,17 @@ void Node::Service::apply_slash(const REF_getter< MsgData::Slash>&s , const rout
     }
 
     // ── свертка состояния после слэша ───────────────────────────────────
-    auto& dump=bt.dumps[round][subblock];
-    const THASH_id new_root=proceed_merkle_on_transaction_pool_hashers(root,dump.second);
-    dump.first=new_root;
+    // Пишем сразу в блоковый батч (как и в apply_diffs): внутренние узлы меркла
+    // и корень обязаны попасть туда же, иначе после рестарта дерево разъедется.
+    const THASH_id new_root=proceed_merkle_on_transaction_pool_hashers(root,db_to_save_Z);
 
-    // изменения от слэша дописываем в диффы копии аттача.
-    // Ключ в _db_to_save — это dbid ячейки, он же ключ листа в меркл-дереве.
-    for(auto& z: dump.second.cells)
-        if(z.first.size()==32)
-            att->diffs[z.first]=z.second;
+    // диффы слэша — только затронутые им ячейки (ключ = dbid = ключ листа)
+    for(auto& k: touched)
+    {
+        auto it=db_to_save_Z.cells.find(k);
+        if(it!=db_to_save_Z.cells.end())
+            att->diffs[k]=it->second;
+    }
 
     const THASH_id new_att_hash=att->getHash();
     data_cache_add(new_att_hash,att.get());
@@ -182,11 +171,11 @@ void Node::Service::subblock_process(int round, int subblock, const route_t& rou
         return;
     }
     
-    i128 maxstake;
+    i128 maxstake=i128(0);
     THASH_id winner;
     for(auto& s:b->accepted)
     {
-        i128 stake;
+        i128 stake=i128(0);
         for(auto &z: s.second->node_validators)
         {
             if(mf->isMemberCommitte(z))
@@ -262,9 +251,86 @@ void Node::Service::subblock_process(int round, int subblock, const route_t& rou
 
     }
 
-    
     //// дальше идет стадия проверки всех хешей.
 
+    // ── финализация раунда ──────────────────────────────────────────────
+    // Условия: цепочка закрыта лидером (last на последнем субблоке) и ВСЕ
+    // субблоки раунда собрали кворумы. Только тогда есть что флушить.
+    auto& bt=l_blocks[prev_root_hash_Z()];
+    auto rit=bt.block_status->rounds.find(round);
+    if(rit==bt.block_status->rounds.end())
+        throw CommonError("subblock_process: round=%d not found", round);
+    auto& rd=rit->second;
+    if(rd->subblocks.empty() || !rd->subblocks.back()->last)
+        return;     // цепочка ещё открыта — ждём
+
+    std::vector<REF_getter<MsgData::attachment_data>> atts;
+    auto collect=[&](const THASH_id& h)
+    {
+        auto d=data_cache_get(h);
+        auto* a=dynamic_cast<MsgData::attachment_data*>(d.get());
+        if(!a)
+            throw CommonError("subblock_process: att_data %s not in cache", h.str().c_str());
+        atts.push_back(a);
+    };
+    auto slash_winner=[&](const REF_getter<MsgData::SubBlock>& sb)->THASH_id
+    {
+        i128 mx=i128(0);
+        THASH_id w;
+        for(auto& z: sb->slash)
+        {
+            i128 st=i128(0);
+            for(auto& v: z.second->node_validators) st+=mf->getPrevStake(v);
+            if(st>mx) { mx=st; w=z.first; }
+        }
+        return w;
+    };
+
+    // максимальный стейк по варианту: комитет и вся сеть
+    auto winner_and_stake=[&](const REF_getter<MsgData::SubBlock>& sb,
+                              i128& max_c, i128& max_a)->THASH_id
+    {
+        max_c=i128(0);
+        max_a=i128(0);
+        THASH_id w;
+        for(auto& z: sb->accepted)
+        {
+            i128 c=i128(0), a=i128(0);
+            for(auto& v: z.second->node_validators)
+            {
+                i128 st=mf->getPrevStake(v);
+                a+=st;
+                if(mf->isMemberCommitte(v)) c+=st;
+            }
+            if(c>max_c) { max_c=c; max_a=a; w=z.first; }
+        }
+        return w;
+    };
+
+    for(size_t i=0;i<rd->subblocks.size();i++)
+    {
+        // подписи уже проверены до входа в subblock_process;
+        // здесь только консенсус: подсчёт кворума и сбор аттачей
+        auto& sb=rd->subblocks[i];
+        i128 sk_c=i128(0), sk_a=i128(0);
+        THASH_id w=winner_and_stake(sb,sk_c,sk_a);
+        if((sk_c*100)/mf->full_stake_committe < QUORUM
+           || (sk_a*100)/mf->full_stake_all < QUORUM)
+        {
+            logNode("subblock_process: subblock %zu offer=%s: не собран (комитет=%s сеть=%s) — ждём",
+                    i,sb->offer_hash.str().c_str(),
+                    ((sk_c*100)/mf->full_stake_committe).str().c_str(),
+                    ((sk_a*100)/mf->full_stake_all).str().c_str());
+            return;
+        }
+        // стадия accept
+        collect(sb->accepted[w]->blockInfo->att_data_hash);
+        // стадия slash (если была)
+        if(!sb->slash.empty())
+            collect(sb->slash[slash_winner(sb)]->blockInfo->att_data_hash);
+    }
+
+    finalize_round(round,route,atts);
 }
 bool Node::Service::verify_subblock_sigs(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
                                const REF_getter<MsgData::HeartBeatREQ>& hb,

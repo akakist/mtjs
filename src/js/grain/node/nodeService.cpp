@@ -1398,93 +1398,130 @@ void Node::Service::process_status_subblock(const THASH_id& offer_hash, int roun
         }
     }
 
-    // Раунд завершён (finished): субблоков больше не будет — пробуем финализировать.
-    if(rit->second->finished)
-        finalize_round(round,route);
+    // Лидер закрыл цепочку (last на последнем субблоке) — пробуем финализировать.
+    if(!rit->second->subblocks.empty() && rit->second->subblocks.back()->last)
+    {
+        // аттачи блока по порядку стадий: по каждому субблоку accept, затем slash
+        std::vector<REF_getter<MsgData::attachment_data>> atts;
+        auto add_att=[&](const THASH_id& h)
+        {
+            auto d=data_cache_get(h);
+            if(auto* a=dynamic_cast<MsgData::attachment_data*>(d.get()))
+                atts.push_back(a);
+        };
+        for(size_t i=0;i<rit->second->subblocks.size();i++)
+        {
+            auto& sb=rit->second->subblocks[i];
+            SB_result vr=verify_subblock_sigs(round,(int)i,route_t(),sb,bt.block_status->hb,mf,true);
+            if(vr.corrupt)
+                continue;
+            // [] а не find: REF_getter::operator-> в дебаге бросает на null,
+            // поэтому отсутствие варианта — детерминированная ошибка, а не тихий skip
+            if(vr.has_committe_quorum)
+                add_att(sb->accepted[vr.committe_quorum_hash]->blockInfo->att_data_hash);
+            // состояние после слэша — вариант с максимальным стейком в мапе slash
+            i128 mx=i128(0);
+            THASH_id sw;
+            for(auto& z: sb->slash)
+            {
+                i128 st=i128(0);
+                for(auto& v: z.second->node_validators) st+=mf->getPrevStake(v);
+                if(st>mx) { mx=st; sw=z.first; }
+            }
+            if(!sw.container.empty())
+                add_att(sb->slash[sw]->blockInfo->att_data_hash);
+        }
+        finalize_round(round,route,atts);
+    }
 }
 #endif
-void Node::Service::finalize_round(int round, const route_t& route)
+void Node::Service::finalize_round(int round, const route_t& route,
+                                  const std::vector<REF_getter<MsgData::attachment_data>>& atts)
 {
     MUTEX_INSPECTOR;
     auto& bt=l_blocks[prev_root_hash_Z()];
     if(!bt.block_status.valid() || !bt.block_status->hb.valid())
-        return;
+        throw CommonError("finalize_round: no block_status/hb (round=%d)", round);
     auto rit=bt.block_status->rounds.find(round);
     if(rit==bt.block_status->rounds.end())
-        return;
+        throw CommonError("finalize_round: round=%d not found", round);
     auto& rd=rit->second;
-    if(!rd->finished)
-        return;     // субблоков ещё может прибавиться — рано финализировать
+    if(rd->subblocks.empty())
+        throw CommonError("finalize_round: round=%d без субблоков", round);
+    if(!rd->subblocks.back()->last)
+    {
+        // лидер ещё не закрыл цепочку субблоков — ждём
+        logNode("finalize_round: round=%d цепочка не закрыта (last не выставлен)", round);
+        return;
+    }
     if(sync_in_progress)
     {
+        // штатная ситуация: синк идёт, финализацию отложим
         logNode("finalize_round: sync in progress — пропуск");
         return;
     }
 
     auto mf=getMetaFull();
 
-    // Сливаем дампы всех субблоков в один батч: поздние гранулы перезаписывают ранние.
-    _db_to_save merged;
-    REF_getter<MsgData::BlockAcceptedREQ> last_acc=nullptr;
-    std::set<NODE_id> last_diff_validators;
-    blst_cpp::AggregateSignature last_agg_diff;
-    REF_getter<MsgData::BlockInfo> last_info=nullptr;
+    // Ожидаемый результат — из ПОСЛЕДНЕГО субблока раунда: если в нём есть слэш,
+    // берём вариант из мапы slash, иначе из accepted. Кворумы уже проверены
+    // в subblock_process, здесь только выбор победителя по стейку.
+    auto& last_sb=rd->subblocks.back();
+    auto winner_of=[&](std::map<THASH_id,REF_getter<MsgData::BlockAcceptedREQ>>& m)
+            -> REF_getter<MsgData::BlockAcceptedREQ>
+    {
+        i128 mx=i128(0);
+        REF_getter<MsgData::BlockAcceptedREQ> w=nullptr;
+        for(auto& z: m)
+        {
+            i128 st=i128(0);
+            for(auto& v: z.second->node_validators) st+=mf->getPrevStake(v);
+            if(st>mx) { mx=st; w=z.second; }
+        }
+        return w;
+    };
 
-    // for(size_t i=0;i<rd->subblocks.size();i++)
-    // {
-    //     auto& s=rd->subblocks[i];
-    //     SB_result vr=verify_subblock_sigs(round,(int)i,route,s,bt.block_status->hb,mf,true);
-    //     if(vr.corrupt)
-    //     {
-    //         logNode("finalize_round: subblock %zu offer=%s: битые подписи — ждём",
-    //                 i,s->offer_hash.str().c_str());
-    //         return;
-    //     }
-    //     if(!vr.has_committe_quorum || !vr.has_noncommite_quorum)
-    //     {
-    //         logNode("finalize_round: subblock %zu offer=%s: не собран (c=%d d=%d) — ждём",
-    //                 i,s->offer_hash.str().c_str(),(int)vr.has_committe_quorum,(int)vr.has_noncommite_quorum);
-    //         return;
-    //     }
-    //     auto cit=s->accepted_by_committe.find(vr.committe_quorum_hash);
-    //     auto dit=s->accepted_by_noncommitte.find(vr.non_committe_quorum_hash);
-    //     if(cit==s->accepted_by_committe.end() || dit==s->accepted_by_noncommitte.end())
-    //         return;
-    //     last_acc=cit->second;
-    //     last_info=last_acc->blockInfo;
-    //     last_diff_validators=dit->second.second;
-    //     last_agg_diff=dit->second.first;
+    REF_getter<MsgData::BlockAcceptedREQ> last_acc=
+        !last_sb->slash.empty() ? winner_of(last_sb->slash) : winner_of(last_sb->accepted);
+    if(!last_acc.valid() || !last_acc->blockInfo.valid())
+        throw CommonError("finalize_round: последний субблок без валидного варианта (round=%d)", round);
 
-    //     if(bt.dumps.count(round) && bt.dumps[round].count((int)i))
-    //         merged.add(bt.dumps[round][(int)i].second);   // поздние перезаписывают
-    // }
+    REF_getter<MsgData::BlockInfo> last_info=last_acc->blockInfo;
+    // дифф-серт — тот же серт: в схеме одна мапа (accepted/slash)
+    std::set<NODE_id> last_diff_validators=last_acc->node_validators;
+    blst_cpp::AggregateSignature last_agg_diff=last_acc->agg_sig;
 
-    // if(!last_info.valid() || !last_acc.valid())
-    //     return;
+    // Листья всех аттачей блока в порядке стадий: поздние перезаписывают ранние.
+    // Отдельных контейнеров на субблоки нет — источник истины это сами аттачи.
+    std::map<std::string,std::string> leaves;
+    for(auto& a: atts)
+        if(a.valid())
+            for(auto& z: a->diffs)
+                leaves[z.first]=z.second;
 
-    // if(last_info->heart_beat->prev_root_hash_1!=prev_root_hash_Z())
-    // {
-    //     logNode("finalize_round: stale base %s != local %s — ignore",
-    //             last_info->heart_beat->prev_root_hash_1.str().c_str(),prev_root_hash_Z().str().c_str());
-    //     return;
-    // }
-    // if(prev_block.valid() && prev_block->blockAcceptedREQ->blockInfo->new_root_hash1==last_info->new_root_hash1)
-    // {
-    //     logNode("finalize_round: block %s уже применён — ignore",last_info->new_root_hash1.str().c_str());
-    //     return;
-    // }
+    // Реплей: replaceLeaf всегда помечает путь грязным, поэтому одна свёртка
+    // ниже пересчитает все внутренние узлы по этим путям.
+    {
+        Rollback roll;
+        for(auto& z: leaves)
+        {
+            THASH_id h;
+            h.container=z.first;
+            if(h.container.size()!=32)
+                throw CommonError("finalize_round: bad leaf key size=%zu",z.first.size());
+            cells::replaceLeaf(root.get(),db_state.get(),h,&roll,z.second,true);
+        }
+    }
+    // Одна свёртка на блок: в дамп попадут листья, пересчитанные внутренние узлы и корень.
+    _db_to_save fin;
+    const THASH_id rh=proceed_merkle_on_transaction_pool_hashers(root,fin);
+    db_to_save_Z.add(fin);
 
-    // применяем собранный батч как в BlockStore
-    db_to_save_Z.add(merged);
-
-    // db_to_save_Z.add(merged);
-    auto rh=proceed_merkle_on_transaction_pool_hashers(root,db_to_save_Z);
     if(rh!=last_info->new_root_hash1)
     {
-        logNode("finalize_round: local root %s != block %s — ignore (нужен sync)",
-                rh.str().c_str(),last_info->new_root_hash1.str().c_str());
         db_to_save_Z.clear();
-        return;
+        throw CommonError("finalize_round: local root %s != block %s (round=%d, нужен sync)",
+                          rh.str().c_str(),last_info->new_root_hash1.str().c_str(),round);
     }
 
     // BA2: серт комитета за BlockInfo + серт сети за корень результата (последний субблок)
@@ -1643,6 +1680,19 @@ void Node::Service::broadcastCurrentBlockStatus(bool round_finished)
         //   * tx так и не появились — заканчиваем по короткому пустому дедлайну (1с).
 
         // TODOZ(3): сделано — finished приходит параметром; расчёт дедлайна унесён в caller (on_timer).
+    }
+
+    // Цепочка субблоков закрыта решением лидера (время слота кончается).
+    // Пометка last — единственный сигнал получателю, что дальше субблоков не будет.
+    if(round->finished && !round->subblocks.empty())
+    {
+        auto& lb=round->subblocks.back();
+        if(!lb->last)
+        {
+            lb->last=true;
+            logNode("[blockstatus] round %d: последний субблок %s помечен last",
+                    mf->round, lb->offer_hash.str().c_str());
+        }
     }
 
     // TODOZ(4): сделано — ручная обработка собственного статуса убрана.
