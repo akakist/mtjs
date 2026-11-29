@@ -4,8 +4,6 @@
 #include "md/md_HeartBeatRSP.h"
 #include "md/md_GetTxREQ.h"
 #include "md/md_GetTxRSP.h"
-#include "md/md_PingREQ.h"
-#include "md/md_PingRSP.h"
 #include "md/md_ValidateBlockREQ.h"
 #include "md/md_ValidateBlockRSP.h"
 #include "md/md_BlockAcceptedREQ.h"
@@ -42,10 +40,7 @@
 #include "md/md_GetGranuleRSP.h"
 #include "md/md_ScanREQ.h"
 #include "md/md_ScanRSP.h"
-#include "md/md_GetValidateBlockRSPREQ.h"
-#include "md/md_GetValidateBlockRSPRSP.h"
 #include "md/md_UnlockRoundREQ.h"
-#include "md/md_Offer.h"
 #include "md/md_BlockStatusREQ.h"
 
 

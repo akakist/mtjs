@@ -11,8 +11,6 @@
 #include <vector>
 #include <algorithm>
 #include "md/md_BlockDiffValidateREQ.h"
-#include "md/md_GetValidateBlockRSPREQ.h"
-#include "md/md_GetValidateBlockRSPRSP.h"
 bool Node::Service::GetTxRSP(const MsgData::GetTxRSP *r, const NODE_id &src_node, const route_t &route)
 {
     XTRY;

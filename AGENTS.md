@@ -32,6 +32,10 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
 - Паттерн `getXNoCreateConst(...)` — const-доступ без создания (NodeMsgSource).
 - `MUTEX_INSPECTOR`, `JSI_GetContextOpaque`/`JSI_SetContextOpaque` (контекст вызова).
 - Снапшот/грязность: аксессор делает markDirty; `update_time` только монотонно (`t > _update_time`).
+- `i128` — всегда явная инициализация `i128 x=i128(0);` (дефолт и так 0, но так не приходится перепроверять).
+- Логическая ошибка → `CommonError`, а не тихий `return`. Штатные ожидания (идёт sync, `last` не выставлен) — лог + выход.
+- `REF_getter::operator->` в дебаге бросает на null: где ключ обязан быть — `[]` + `->`, а не `find` + проверки.
+- `XTRY`/`XPASS` (`MUTEX_INSPECTOR_DEBUG`) — только на время поиска бага; именно они разматывают стек в лог.
 
 ## Типы целых и форматы
 - **Натив (нода)**: value/consume_value/refund/fees/gas — `int64`; балансы/стейки/supply — `i128`.
