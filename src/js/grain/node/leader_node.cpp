@@ -27,41 +27,6 @@ bool Node::Service::GetTxRSP(const MsgData::GetTxRSP *r, const NODE_id &src_node
     XPASS;
     return true;
 }
-#ifdef KALL
-bool Node::Service::BlockDiffValidateRSP(const MsgData::BlockDiffValidateRSP* r, const NODE_id & src_node, const route_t& route)
-{
-    MUTEX_INSPECTOR;
-
-    if(sync_in_progress)
-    {
-        logNode("ValidateBlockRSP skipped: sync in progress");
-        return true;
-    }
-
-    auto& bt=l_blocks[prev_root_hash_Z()];
-    if(!bt.block_status.valid())
-        throw CommonError("if(!bt.block_status.valid())");
-    auto mf=getMetaFull();
-    auto pk=mf->getBlsPk(src_node);
-    if(!pk)
-    {
-        logNode("if(!pk) wdswe344");
-        return true;
-    }
-    if(!r->sig34.verify(*pk,r->blockAcceptedHash.container))
-    {
-        logNode("BlockDiffValidateRSP verify failed");
-        return true;
-    }
-    {
-        auto& round_ref=bt.block_status->rounds[r->round];
-        if(!round_ref.valid()) round_ref=new MsgData::Round;
-        auto sb=round_ref->getOrCreateSubblock(r->subblock);
-        sb->add_accepted_by_noncommitte(r->blockAcceptedHash,src_node,r->sig34);
-    }
-    return true;
-}
-#endif
 
 bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const NODE_id &src_node, const route_t &route)
 {
@@ -96,9 +61,19 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
         return true;
     }
     {
-        auto& round_ref=bt.block_status->rounds[r->round];
-        if(!round_ref.valid()) round_ref=new MsgData::Round;
-        auto sb=round_ref->getOrCreateSubblock(r->subblock);
+        auto rit=bt.block_status->rounds.find(r->round);
+        if(rit==bt.block_status->rounds.end())
+            throw CommonError("if(rit==bt.block_status->rounds.end())");
+
+        auto sit=rit->second->subblocks.find(r->subblock);
+        if(sit==rit->second->subblocks.end())
+            throw CommonError("if(sit==rit->second->subblocks.end())");
+
+        auto sb=sit->second;
+        // auto& round_ref=bt.block_status->rounds[r->round];
+        // if(!round_ref.valid()) round_ref=new MsgData::Round;
+
+        // auto sb=round_ref->getOrCreateSubblock(r->subblock);
         // sb->add_accepted(r->blockInfo->getHash(),src_node,r->sig,mf.get());
         // TODOZ(5): сделано — кворум считается до добавления. Если он набран,
         // принимаются только подписи победившего хеша (добавление фильтрует).

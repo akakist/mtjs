@@ -57,19 +57,15 @@ void Node::Service::dump_tree(Cellable* c, IDatabase* db, const char* tag, int d
 void Node::Service::apply_diffs(const THASH_id &att_hash, const route_t& route, int round, int subblock)
 {
     MUTEX_INSPECTOR;
-    // Результат применения att_data пишется/ищется под ключом
-    // blake2b_hash(att_data_hash+"result") — двойного применения нет.
-    auto result_hash=blake2b_hash(att_hash.container+"result");
-    if(data_cache.find(result_hash)!=data_cache.end())
-        return;
 
     Rollback roll;
     auto d=data_cache_get(att_hash);
     if(!d.valid())
-        return;
+        throw CommonError("if(!d.valid()) @345");
     auto att_data=dynamic_cast<MsgData::attachment_data*>(d.get());
+
     if(!att_data)
-        return;
+        throw CommonError("if(!att_data) #8463");
 
     for(auto& z: att_data->diffs)
     {
@@ -81,21 +77,6 @@ void Node::Service::apply_diffs(const THASH_id &att_hash, const route_t& route, 
     // свёртку пишем сразу в блоковый батч: в ней внутренние узлы меркла и корень,
     // а листья и так накоплены аксессорами в db_to_save_Z
     auto new_root_hash=proceed_merkle_on_transaction_pool_hashers(root,db_to_save_Z);
-
-
-#ifdef KALL
-    REF_getter<MsgData::BlockDiffValidateRSP> bdvrs=new MsgData::BlockDiffValidateRSP;
-    bdvrs->node_validator=this_node_name;
-    bdvrs->sig34.sign(my_sk_bls,new_root_hash.container);
-    bdvrs->blockAcceptedHash=new_root_hash;
-    bdvrs->round=round;
-    bdvrs->subblock=subblock;
-    data_cache_add(result_hash,bdvrs.get());
-    pass_NodeMsgRSP(bdvrs.get(),route);
-#else
-    // голос-дифф больше не шлём: маркер «диффы применены» (без payload)
-    data_cache[result_hash]={getNow().v,nullptr};
-#endif
 
 }
 bool Node::Service::BlockDiffValidateREQ(const MsgData::BlockDiffValidateREQ* r, const NODE_id & src_node, const route_t& route)
@@ -120,14 +101,13 @@ static void dump_mem(const char* label, JSIRuntime* rt) {
     printf("  array_count      = %lld\n", (long long)s.array_count);
     printf("  shape_count      = %lld\n", (long long)s.shape_count);
 }
-void Node::Service::commitFinalBlock(const REF_getter<MsgData::BlockAccepted2REQ>& ba2,
-                                     const std::vector<THASH_id>& tx_hashes,
-                                     const std::map<std::string,std::string>& diffs,
-                                     const REF_getter<MsgData::attachment_data>& att)
+void Node::Service::commitFinalBlock(const REF_getter<MsgData::BlockAcceptedREQ>& ba2,
+                                     const std::vector<REF_getter<MsgData::attachment_data>>& atts
+                                     )
 {
     MUTEX_INSPECTOR;
     auto mf=getMetaFull();
-    auto info=ba2->blockAcceptedREQ->blockInfo;
+    auto info=ba2->blockInfo;
 
     if(this_node_name==mf->leader().name)
     {

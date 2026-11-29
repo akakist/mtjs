@@ -41,7 +41,7 @@ void Node::Service::apply_slash(const REF_getter< MsgData::Slash>&s , const rout
 {
     MUTEX_INSPECTOR;
     if(!s.valid() || s->nodes.empty())
-        return;
+        throw CommonError("if(!s.valid() || s->nodes.empty())");
 
     auto mf=getMetaFull();
     if(!mf.valid())
@@ -147,10 +147,10 @@ void Node::Service::apply_slash(const REF_getter< MsgData::Slash>&s , const rout
     pass_NodeMsgRSP(rsp.get(),route);
 }
 
-void Node::Service::subblock_process(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
-                               const REF_getter<MsgData::HeartBeatREQ>& hb,
+bool Node::Service::subblock_process(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
                                const REF_getter<BlockMetaFull>& mf)
 {
+    // auto b=rd->subblocks[subblock];
     bool signed_by_me=false;
     bool is_in_committe_me=mf->isMemberCommitte(this_node_name);
     for(auto& ih: b->accepted)
@@ -164,33 +164,68 @@ void Node::Service::subblock_process(int round, int subblock, const route_t& rou
     {
         // auto oh=b->offer_hash
         async_dl({b->offer_hash},{mf->leader_ip},[this,b, route,round,subblock](bool ok){
-
+            auto d=data_cache_get(blake2b_hash(b->offer_hash.container+"processed_offer"));
+            if(d.valid())
             process_offer( b->offer_hash,b, route,round, subblock);
+            data_cache_add(blake2b_hash(b->offer_hash.container+"processed_offer"), new MsgData::Integer(1));
 
         });
-        return;
+        return false;
     }
     
-    i128 maxstake=i128(0);
-    THASH_id winner;
+    i128 maxstake_committe=i128(0);
+    i128 maxstake_all=i128(0);
+    THASH_id winner_commitee;
+    THASH_id winner_all;
     for(auto& s:b->accepted)
     {
-        i128 stake=i128(0);
+        i128 stake_committee=i128(0);
+        i128 stake_all=i128(0);
         for(auto &z: s.second->node_validators)
         {
+            auto s=mf->getPrevStake(z);
             if(mf->isMemberCommitte(z))
-                stake+=mf->getPrevStake(z);
+                stake_committee+=s;
+            stake_all+=s;
         }
-        if(stake>maxstake)
+        if(stake_committee>maxstake_committe)
         {
-            maxstake=stake;
-            winner=s.first;
+            maxstake_committe=stake_committee;
+            winner_commitee=s.first;
+        }
+        if(stake_all>maxstake_all)
+        {
+            maxstake_all=stake_all;
+            winner_all=s.first;
         }
     }
+    
+    bool quorum_committe=(maxstake_committe*100)/mf->full_stake_committe > QUORUM;
+    bool quorum_all=(maxstake_all*100)/mf->full_stake_all > QUORUM;
 
+    bool has_slash=data_cache_get(blake2b_hash(b->offer_hash.container+"slash")).valid();
+    
+    i128 maxstake_slash=i128(0);
+    THASH_id winner_slash;
+    for(auto& s: b->slash)
+    {
+        i128 stake=i128(0);
+        for(auto& z: s.second->node_validators)
+        {
+            stake+=mf->getPrevStake(z);
+        }
+        if(stake>maxstake_slash)
+        {
+            maxstake_slash=stake;
+            winner_slash=s.first;
+        }
+
+    }
+    bool quorum_slash=(maxstake_slash*100)/mf->full_stake_all > QUORUM;
+    
     /// проверка на слеш.
     std::set<NODE_id> slashed;
-    if((maxstake*100)/mf->full_stake_committe < QUORUM)
+    if(!quorum_committe)
     {
         // проверка на слеш и возврат
         std::map<NODE_id,int> cnt;
@@ -198,7 +233,8 @@ void Node::Service::subblock_process(int round, int subblock, const route_t& rou
         {
             for(auto& x: z.second->node_validators)
             {
-                cnt[x]++;
+                if(mf->isMemberCommitte(x))
+                    cnt[x]++;
             }
         }
         for(auto& z:cnt)
@@ -215,126 +251,97 @@ void Node::Service::subblock_process(int round, int subblock, const route_t& rou
             s->nodes=slashed;
             data_cache_add(blake2b_hash(b->offer_hash.container+"slash"),s.get());
         }
-        // return;
     }
-    /// consensus committe stage - stake>
-    
-    auto &ba=b->accepted[winner];
-    if(!ba->node_validators.count(this_node_name))
+    if(quorum_committe)
     {
-        async_dl({ba->blockInfo->att_data_hash},{mf->leader_ip},[this,ba, route,round,subblock](bool ok){
-
-            apply_diffs(ba->blockInfo->att_data_hash, route,round, subblock);
-
-        });
-        return;
-
-    }
-    if((maxstake*100)/mf->full_stake_all > QUORUM)
-    {
-        auto sl=data_cache_get(blake2b_hash(b->offer_hash.container+"slash"));
-        if(sl.valid())
+        auto &ba=b->accepted[winner_all];
+        if(!ba->node_validators.count(this_node_name))
         {
+            async_dl({ba->blockInfo->att_data_hash},{mf->leader_ip},[this,ba, route,round,subblock](bool ok){
+
+                apply_diffs(ba->blockInfo->att_data_hash, route,round, subblock);
+
+            });
+            return false;
 
         }
     }
-
-    // i128 stake;
-    // for(auto& z:b->accepted[winner]->node_validators)
-    // {
-    //     stake+=mf->getPrevStake(n);
-    // }
-
-    
-    if(b->att_data_hash.container.size())
+    // bool quorum_slash=false;
+    bool slash_quorum=false;
+    if(quorum_all)
     {
-
-    }
-
-    //// дальше идет стадия проверки всех хешей.
-
-    // ── финализация раунда ──────────────────────────────────────────────
-    // Условия: цепочка закрыта лидером (last на последнем субблоке) и ВСЕ
-    // субблоки раунда собрали кворумы. Только тогда есть что флушить.
-    auto& bt=l_blocks[prev_root_hash_Z()];
-    auto rit=bt.block_status->rounds.find(round);
-    if(rit==bt.block_status->rounds.end())
-        throw CommonError("subblock_process: round=%d not found", round);
-    auto& rd=rit->second;
-    if(rd->subblocks.empty() || !rd->subblocks.back()->last)
-        return;     // цепочка ещё открыта — ждём
-
-    std::vector<REF_getter<MsgData::attachment_data>> atts;
-    auto collect=[&](const THASH_id& h)
-    {
-        auto d=data_cache_get(h);
-        auto* a=dynamic_cast<MsgData::attachment_data*>(d.get());
-        if(!a)
-            throw CommonError("subblock_process: att_data %s not in cache", h.str().c_str());
-        atts.push_back(a);
-    };
-    auto slash_winner=[&](const REF_getter<MsgData::SubBlock>& sb)->THASH_id
-    {
-        i128 mx=i128(0);
-        THASH_id w;
-        for(auto& z: sb->slash)
+        if(has_slash)
         {
-            i128 st=i128(0);
-            for(auto& v: z.second->node_validators) st+=mf->getPrevStake(v);
-            if(st>mx) { mx=st; w=z.first; }
-        }
-        return w;
-    };
-
-    // максимальный стейк по варианту: комитет и вся сеть
-    auto winner_and_stake=[&](const REF_getter<MsgData::SubBlock>& sb,
-                              i128& max_c, i128& max_a)->THASH_id
-    {
-        max_c=i128(0);
-        max_a=i128(0);
-        THASH_id w;
-        for(auto& z: sb->accepted)
-        {
-            i128 c=i128(0), a=i128(0);
-            for(auto& v: z.second->node_validators)
+            auto sl=data_cache_get(blake2b_hash(b->offer_hash.container+"slash"));
+            if(sl.valid())
             {
-                i128 st=mf->getPrevStake(v);
-                a+=st;
-                if(mf->isMemberCommitte(v)) c+=st;
+                /// втп
+                auto *s= dynamic_cast<MsgData::Slash*>(sl.get());
+                if(!s) throw CommonError("if(!s) 234##");
+                if(!data_cache_get(blake2b_hash(b->offer_hash.container+"slash_applied")).valid())
+                {
+                    apply_slash(s,route,round,subblock);
+                    data_cache_add(blake2b_hash(b->offer_hash.container+"slash_applied"), new MsgData::Integer(1));
+                    return false;
+                }
+
+                // slash_quorum=false;
+
+                i128 slash_maxstake=i128(0);
+                THASH_id slash_winner;
+                for(auto& z:b->slash)
+                {
+                    i128 stake=i128(0);
+                    for(auto &x: z.second->node_validators)
+                    {
+                        stake+=mf->getPrevStake(x);
+                    }
+                    if(stake>slash_maxstake)
+                    {
+                        slash_maxstake=stake;
+                        slash_winner=z.first;
+                    }
+                }
+                slash_quorum=(slash_maxstake*100)/mf->full_stake_all > QUORUM;
+
             }
-            if(c>max_c) { max_c=c; max_a=a; w=z.first; }
-        }
-        return w;
-    };
 
-    for(size_t i=0;i<rd->subblocks.size();i++)
-    {
-        // подписи уже проверены до входа в subblock_process;
-        // здесь только консенсус: подсчёт кворума и сбор аттачей
-        auto& sb=rd->subblocks[i];
-        i128 sk_c=i128(0), sk_a=i128(0);
-        THASH_id w=winner_and_stake(sb,sk_c,sk_a);
-        if((sk_c*100)/mf->full_stake_committe < QUORUM
-           || (sk_a*100)/mf->full_stake_all < QUORUM)
+        }
+        // auto sl=data_cache_get(blake2b_hash(b->offer_hash.container+"slash"));
+        // slash_quorum=false;
+        // if(sl.valid())
         {
-            logNode("subblock_process: subblock %zu offer=%s: не собран (комитет=%s сеть=%s) — ждём",
-                    i,sb->offer_hash.str().c_str(),
-                    ((sk_c*100)/mf->full_stake_committe).str().c_str(),
-                    ((sk_a*100)/mf->full_stake_all).str().c_str());
-            return;
-        }
-        // стадия accept
-        collect(sb->accepted[w]->blockInfo->att_data_hash);
-        // стадия slash (если была)
-        if(!sb->slash.empty())
-            collect(sb->slash[slash_winner(sb)]->blockInfo->att_data_hash);
-    }
+            // auto *s= dynamic_cast<MsgData::Slash*>(sl.get());
+            // if(!s) throw CommonError("if(!s) 234##");
+            // if(!data_cache_get(blake2b_hash(b->offer_hash.container+"slash_applied")).valid())
+            // {
+            //     apply_slash(s,route,round,subblock);
+            //     data_cache_add(blake2b_hash(b->offer_hash.container+"slash_applied"), new MsgData::Integer(1));
+            //     return;
+            // }
 
-    finalize_round(round,route,atts);
+        }
+        
+        // if((slash_maxstake*100)/mf->full_stake_all > QUORUM)
+        // {
+        //     slash_quorum=true;
+        // }
+    }
+    // if(slash_quorum)
+    // {
+
+    // }
+    
+    if(quorum_all && 
+        (!has_slash || (has_slash && quorum_slash)) && b->last)
+    {
+        return true;
+    }
+    // finalize_round(round,route,atts);
+    return false;
 }
 bool Node::Service::verify_subblock_sigs(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
-                               const REF_getter<MsgData::HeartBeatREQ>& hb,
-                               const REF_getter<BlockMetaFull>& mf, bool check_only)
+                               const REF_getter<BlockMetaFull>& mf)
 {
 
 
@@ -380,5 +387,82 @@ bool Node::Service::verify_subblock_sigs(int round, int subblock, const route_t&
     }
 
 
+    return true;
+}
+
+
+// ── единая шина статуса блока ──────────────────────────────────────────
+bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_id& src_node, const route_t& route)
+{
+    MUTEX_INSPECTOR;
+    // (void)src_node; (void)route;
+    // Всё выводим из сертов: высота/база не нужны отдельными полями.
+    THASH_id base_root = prev_root_hash_Z();
+    auto & bt=l_blocks[base_root];
+    int64_t epoch = epoch_current();
+
+    auto mf=getMetaFull();
+
+    // auto cl=mf->leader();
+    // if(cl.name != src_node)
+    //     return true;
+    if(!e || !e->hb.valid())
+        return true;
+    if(bt.block_status.valid() && !bt.block_status->hb->equals(e->hb))
+    {
+        return true;
+    }
+    // Содержимое освежаем на каждом статусе: лидер добавляет серты в
+    // rounds[round].subblocks по мере голосования (hb при этом тот же).
+    bt.block_status=e;
+
+
+    if (!sync_in_progress && e->hb.valid() && e->hb->prev_root_hash_1 != prev_root_hash_Z())
+    {
+        logNode("BlockStatusREQ: prev_root mismatch remote=%s local=%s, asking prev-block", e->hb->prev_root_hash_1.str().c_str(), prev_root_hash_Z().str().c_str());
+        passEvent(new bcEvent::GetPrevBlockREQ(e->hb->prev_root_hash_1,
+                                               poppedFrontRoute(route)));
+    }
+    /// освежаем block_status у себя
+    REF_getter<MsgData::GetTxRSP> r=new MsgData::GetTxRSP();
+    for(auto& z: transaction_pool_of_leader)
+    {
+        if(!bt.sent_tx.count(z.first))
+        {
+            r->trs.push_back(z.second);
+            bt.sent_tx.insert(z.first);
+        }
+
+    }
+    if(r->trs.size())
+    {
+        pass_NodeMsgRSP(r.get(),route);
+    }
+
+    for(auto& z:bt.block_status->rounds)
+    {
+        for(auto &x: z.second->subblocks)
+        {
+            // verify_subblock_sigs(z.first,x)
+        }
+    }
+    // ── субблоки текущего раунда: подписи, догрузка данных, действие ────
+    // Данные, которых нет в кеше, тянем через async_dl и возвращаемся сюда же.
+    {
+        /// TODOY: сделано — тут остаётся только отдача тх и вызов verify_subblock_sigs.
+        /// (process_status_subblock пока нужен: в нём async_dl и apply_diffs для не-комитета)
+        auto round_it=bt.block_status->rounds.find(mf->round);
+        if(round_it!=bt.block_status->rounds.end())
+        {
+            std::vector<THASH_id> offers;
+            offers.reserve(round_it->second->subblocks.size());
+            for(auto& s: round_it->second->subblocks)
+                offers.push_back(s->offer_hash);
+            // for(auto& h: offers)
+            /// TODOY: пока не выкинуто: process_status_subblock делает async_dl (догрузку)
+            /// и apply_diffs для не-комитета; в verify_subblock_sigs — только process_offer комитета.
+                // process_status_subblock(h,mf->round,route);
+        }
+    }
     return true;
 }

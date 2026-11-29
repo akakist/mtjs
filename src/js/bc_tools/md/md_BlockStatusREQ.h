@@ -26,9 +26,31 @@ namespace MsgData
     {
         Slash():Base(msgid::Slash) {}
         std::set<NODE_id> nodes;
-        void pack(outBuffer&){}
-        void unpack(inBuffer&){}
-        void update(Blake2bHasher& h)const {}
+        void pack(outBuffer&o){
+            o<<nodes;
+        }
+        void unpack(inBuffer&o){
+            o>>nodes;
+        }
+        void update(Blake2bHasher& h)const {
+            for(auto &z:nodes)
+            h.update(z.container);
+        }
+    };
+    struct Integer: public Base
+    {
+        Integer(int64_t v):Base(msgid::Integer),value(v) {}
+        int64_t value;
+        void pack(outBuffer& o){
+            o<<value;
+        }
+        void unpack(inBuffer& o){
+            o>>value;
+
+        }
+        void update(Blake2bHasher& h)const {
+            h.update(std::to_string(value));
+        }
     };
 
     /// Субблок: оффер лидера + подписи по нему.
@@ -177,7 +199,7 @@ namespace MsgData
         Round():Base(msgid::Round) {}
         static Base* construct() { return new Round(); }
 
-        std::vector<REF_getter<SubBlock>> subblocks;
+        std::map<int,REF_getter<SubBlock>> subblocks;
         /// true — субблоков больше не будет: лидер вышел за половину слота либо пул пуст.
         /// Клиент, увидев finished, понимает, что можно переходить к финализации.
         bool finished=false;
@@ -185,15 +207,19 @@ namespace MsgData
         TIME_mks round_timestamp;
 
         /// Достать/создать субблок по индексу (REF_getter: вектор хранит указатели).
-        REF_getter<SubBlock> getOrCreateSubblock(int idx)
-        {
-            if(idx<0) return nullptr;
-            if(subblocks.size()<=(size_t)idx)
-                subblocks.resize((size_t)idx+1);
-            if(!subblocks[idx].valid())
-                subblocks[idx]=new SubBlock();
-            return subblocks[idx];
-        }
+        // REF_getter<SubBlock> getOrCreateSubblock(int idx)
+        // {
+        //     auto it=subblocks.find(idx);
+        //     if(it!=subblocks.end())
+        //         return it->second;
+            
+        //     if(idx<0) return nullptr;
+        //     if(subblocks.size()<=(size_t)idx)
+        //         subblocks.resize((size_t)idx+1);
+        //     if(!subblocks[idx].valid())
+        //         subblocks[idx]=new SubBlock();
+        //     return subblocks[idx];
+        // }
 
         void pack(outBuffer& o) const final
         {
@@ -211,7 +237,7 @@ namespace MsgData
         {
             for(auto& z: subblocks)
             {
-                z->update(h);
+                z.second->update(h);
             }
             h.update(std::to_string(finished));
             h.update(leader.container);
