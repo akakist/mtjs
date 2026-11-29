@@ -78,11 +78,10 @@ void Node::Service::apply_diffs(const THASH_id &att_hash, const route_t& route, 
         h.container=z.first;
         auto leaf=cells::replaceLeaf(root.get(),db_state.get(), h, &roll,z.second,true);
     }
-    _db_to_save db_local;
-    auto new_root_hash=proceed_merkle_on_transaction_pool_hashers(root,db_local);
+    // свёртку пишем сразу в блоковый батч: в ней внутренние узлы меркла и корень,
+    // а листья и так накоплены аксессорами в db_to_save_Z
+    auto new_root_hash=proceed_merkle_on_transaction_pool_hashers(root,db_to_save_Z);
 
-    auto& bt=l_blocks[prev_root_hash_Z()];
-    bt.dumps[round][subblock]={new_root_hash,db_local};
 
 #ifdef KALL
     REF_getter<MsgData::BlockDiffValidateRSP> bdvrs=new MsgData::BlockDiffValidateRSP;

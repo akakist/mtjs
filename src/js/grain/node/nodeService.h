@@ -27,13 +27,9 @@
 #include "md/md_ValidateBlockREQ.h"
 #include "md/md_GetTxREQ.h"
 #include "md/md_GetTxRSP.h"
-#include "md/md_PingREQ.h"
-#include "md/md_PingRSP.h"
 #include "md/md_BlockAcceptedREQ.h"
 #include "md/md_BlockDiffValidateREQ.h"
 #include "md/md_BlockDiffValidateRSP.h"
-#include "md/md_GetValidateBlockRSPREQ.h"
-#include "md/md_GetValidateBlockRSPRSP.h"
 #include "md/md_UnlockRoundREQ.h"
 #include "md/md_BlockStatusREQ.h"
 
@@ -44,7 +40,6 @@
 
 
 #include "t_params.h"
-#include "contract_rt.h"
 #include "ContractHost.h"
 #include "cells.h"
 
@@ -179,7 +174,9 @@ namespace Node
         {
 
             std::set<THASH_id> sent_tx;
-            std::map<int/* round */, std::map<int /*subblock*/, std::pair<THASH_id, _db_to_save>>> dumps;           
+            // Дампов на субблоки больше нет: диффы живут в attachment_data
+            // (получаются по офферу -> BlockInfo -> att_data_hash), а свёртка
+            // пишется сразу в db_to_save_Z
             // THASH_id offer_hash;   // хеш оффера текущего раунда (для статуса)
 
             // REF_getter<MsgData::ValidateBlockREQ> offer=nullptr;
@@ -300,7 +297,8 @@ namespace Node
                               const REF_getter<MsgData::attachment_data>& att);
         /// Раунд завершён (finished) и все субблоки собраны: слить их дампы в один
         /// батч (поздние гранулы перезаписывают ранние) и сбросить в базу как в BlockStore.
-        void finalize_round(int round, const route_t& route);
+        void finalize_round(int round, const route_t& route,
+                            const std::vector<REF_getter<MsgData::attachment_data>>& atts);
         std::map<THASH_id/* block */,std::map<int, REF_getter<BlockMetaFull>> >block_meta_full;
         REF_getter<BlockMetaFull> getMetaFull(const THASH_id &meta_root_hash = THASH_id());
 

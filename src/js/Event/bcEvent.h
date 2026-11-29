@@ -11,7 +11,6 @@
 #include "md/md_BlockDBStore.h"
 #include "md/md_BlockAccepted2REQ.h"
 #include "md/md_attachment_data.h"
-#include "md/md_Offer.h"
 #include "db_to_save.h"
 #include "IDatabase.h"
 namespace ServiceEnum

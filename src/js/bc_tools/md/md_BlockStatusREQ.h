@@ -59,7 +59,7 @@ namespace MsgData
         void add_accepted(const THASH_id& blockAcceptedHash, const NODE_id& n, const blst_cpp::Signature& sig, BlockMetaFull* mf)
         {
             // тот же вариант — это дубль, а не эквивокация
-            i128 stake;
+            i128 stake=i128(0);
             THASH_id winner;
             std::map<THASH_id, i128> stakes;
             for(auto& z:accepted)
