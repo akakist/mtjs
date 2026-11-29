@@ -19,7 +19,7 @@ void dump(const TreeNode &t, int level, std::vector<std::pair<int,std::string>> 
 
     for(auto &c:t.children)
     {
-        out.push_back({level,c.node.name.container+" stake="+std::to_string(c.node.stake_A)});
+        out.push_back({level,c.node.name.container+" stake="+c.node.stake_A.str()});
         dump(c,level+1,out);
     }
 }
