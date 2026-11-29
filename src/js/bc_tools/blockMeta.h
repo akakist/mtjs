@@ -44,6 +44,7 @@ struct BlockMetaFull: public Refcountable
     }
     std::vector<NODE_id> all_nodes_enabled;
     std::vector<NodeElement> vne;
+    std::map<NODE_id,NodeElement> vne_map;
     // Валидаторы (комитет) в детерминированном порядке — из них выбирается лидер.
     // Лидер вне комитета не соберёт кворум и даст мёртвый слот.
     std::vector<NodeElement> committee_vne;
@@ -99,6 +100,15 @@ struct BlockMetaFull: public Refcountable
     bool isMemberNonCommitte(const NODE_id&n) const
     {
         return noncommitte_members.count(n)!=0;
+    }
+    std::vector<std::string> getIPs(const std::set<NODE_id>& ns)
+    {
+        std::vector<std::string> ret;
+        for(auto&n: ns)
+        {
+            ret.push_back(vne_map[n].ip);
+        }
+        return ret;
     }
 
 };

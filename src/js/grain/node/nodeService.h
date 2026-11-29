@@ -291,14 +291,12 @@ namespace Node
         /// Ищет субблок по offer_hash в актуальном block_status; attempt — защита от зацикливания.
         // void process_status_subblock(const THASH_id& offer_hash, int round, const route_t& route, int attempt=1);
         /// Записать финальный блок в БД и переключить prev_block (общий хвост с BlockDBStore).
-        void commitFinalBlock(const REF_getter<MsgData::BlockAccepted2REQ>& ba2,
-                              const std::vector<THASH_id>& tx_hashes,
-                              const std::map<std::string,std::string>& diffs,
-                              const REF_getter<MsgData::attachment_data>& att);
+        void commitFinalBlock(const REF_getter<MsgData::BlockAcceptedREQ>& ba2,
+                                     const std::vector<REF_getter<MsgData::attachment_data>>& atts);
         /// Раунд завершён (finished) и все субблоки собраны: слить их дампы в один
         /// батч (поздние гранулы перезаписывают ранние) и сбросить в базу как в BlockStore.
         void finalize_round(int round, const route_t& route,
-                            const std::vector<REF_getter<MsgData::attachment_data>>& atts);
+                            const std::vector<REF_getter<MsgData::attachment_data>>& atts, const REF_getter<MsgData::BlockAcceptedREQ>& cert);
         std::map<THASH_id/* block */,std::map<int, REF_getter<BlockMetaFull>> >block_meta_full;
         REF_getter<BlockMetaFull> getMetaFull(const THASH_id &meta_root_hash = THASH_id());
 
@@ -327,10 +325,6 @@ namespace Node
         // другому лидеру. Держим 2 последние эпохи — отвечать нужно и после
         // применения блока (часть комитета к моменту сбора уже применила).
         std::map<int64_t, REF_getter<MsgData::ValidateBlockRSP>> my_signed_rsp;
-#ifdef KALL
-        // наши diff-голоса (ba_hash+sig), чтобы отдавать их после рестарта/в статусе
-        std::map<int64_t, REF_getter<MsgData::BlockDiffValidateRSP>> my_diff_rsp;
-#endif
         // hb чужого лидера, виденный в PingREQ: признак, что на высоте был
         // подписан блок, даже если мы сами ValidateBlockREQ не получали.
         std::map<int64_t, REF_getter<MsgData::HeartBeatREQ>> seen_hb;
@@ -448,7 +442,7 @@ namespace Node
         /// последние NO_LEADER_FRAME_MKS слота, пустой vne, либо нет prev_block.
         // REF_getter<const bc_node> current_leader();
         // void resetBlockExpired(const NODE_id &n);
-        bool on_NodeNotResponded(const bcEvent::NodeNotRespondedREQ *e);
+        // bool on_NodeNotResponded(const bcEvent::NodeNotRespondedREQ *e);
         void collect_granules_since_blocktimestamp(Cellable *c, IDatabase *db, TIME_mks block_timestamp, std::vector<std::pair<std::string,std::string>>&dbdump, int64_t& cnt, const route_t &route);
         void process_offer(const THASH_id & offer, const REF_getter<MsgData::SubBlock>& status, const route_t &route, int round, int subblock);
         // std::map<THASH_id,REF_getter<MsgData::Base>> cache;
@@ -458,10 +452,8 @@ namespace Node
         void apply_slash(const REF_getter< MsgData::Slash>&s , const route_t& route, int round, int subblock);
 
         bool verify_subblock_sigs(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
-                               const REF_getter<MsgData::HeartBeatREQ>& hb,
-                               const REF_getter<BlockMetaFull>& mf, bool check_only=false);
-        void subblock_process(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
-                               const REF_getter<MsgData::HeartBeatREQ>& hb,
+                               const REF_getter<BlockMetaFull>& mf);
+        bool subblock_process(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
                                const REF_getter<BlockMetaFull>& mf);
 
 
