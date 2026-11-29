@@ -322,6 +322,8 @@ bool Node::Service::on_alarm(const timerEvent::TickAlarm *e)
 bool Node::Service::handleEvent(const REF_getter<Event::Base> &e)
 {
     MUTEX_INSPECTOR;
+    // для лога в catch: там 'e' — это уже std::exception
+    const auto ev_id = e->id;
     XTRY;
     try
     {
@@ -439,7 +441,10 @@ bool Node::Service::handleEvent(const REF_getter<Event::Base> &e)
     }
     catch (std::exception &e)
     {
-        logNode("Node std::exception  %s", e.what());
+        // id в том же виде, что в get_symbol_name.cpp: 0x%08x + имя.
+        // Для незарегистрированных событий имя = "unknown", но код виден.
+        logNode("Node std::exception %s @ev 0x%08x %s",
+                e.what(), (unsigned)ev_id, iUtils->genum_name((uint32_t)ev_id));
     }
     XPASS;
     return false;
