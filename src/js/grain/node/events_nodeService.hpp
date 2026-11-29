@@ -34,7 +34,6 @@ inline std::set<EVENT_id> getEvents_nodeService()
 	out.insert(bcEventEnum::LiteSetUplinkREQ);
 	out.insert(bcEventEnum::NodeMsgREQ);
 	out.insert(bcEventEnum::NodeMsgRSP);
-	out.insert(bcEventEnum::NodeNotRespondedREQ);
 	out.insert(bcEventEnum::ServiceInit);
 	out.insert(bcEventEnum::StreamBlock);
 	out.insert(bcEventEnum::syncGetGranulesREQ);
@@ -73,7 +72,6 @@ inline void regEvents_nodeService()
 	iUtils->registerEvent(bcEvent::LiteSetUplinkREQ::construct);
 	iUtils->registerEvent(bcEvent::NodeMsgREQ::construct);
 	iUtils->registerEvent(bcEvent::NodeMsgRSP::construct);
-	iUtils->registerEvent(bcEvent::NodeNotRespondedREQ::construct);
 	iUtils->registerEvent(bcEvent::ServiceInit::construct);
 	iUtils->registerEvent(bcEvent::StreamBlock::construct);
 	iUtils->registerEvent(bcEvent::syncGetGranulesREQ::construct);
