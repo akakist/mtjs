@@ -354,7 +354,6 @@ namespace Node
         }
 
 
-        void do_start_block(MsgData::HeartBeatREQ* hb);
 
 
         std::vector<REF_getter<MsgData::TX>>  collectTx();
@@ -458,6 +457,8 @@ namespace Node
         
 
         void apply_diffs(const THASH_id &att_hash, const route_t& route, int round, int subblock);
+        void apply_slash(const REF_getter< MsgData::Slash>&s , const route_t& route, int round, int subblock);
+
         bool verify_subblock_sigs(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
                                const REF_getter<MsgData::HeartBeatREQ>& hb,
                                const REF_getter<BlockMetaFull>& mf, bool check_only=false);

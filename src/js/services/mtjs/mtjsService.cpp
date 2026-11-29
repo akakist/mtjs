@@ -977,7 +977,7 @@ bool MTJS::Service::ClientMsgReply(const bcEvent::ClientMsgReply *e)
         // scope.addValue(stakes_obj);
         for (auto& kv : rs->stakes) {
             JS_SetPropertyStr(ctx, stakes_obj, base16::encode(kv.first.addr).c_str(),
-                              JS_NewString(ctx, std::to_string(kv.second).c_str()));
+                              JS_NewString(ctx, kv.second.str().c_str()));
         }
         JS_SetPropertyStr(ctx, obj, "stakes", stakes_obj);
         JSValue ret = JS_Call(it->second.ctx, it->second.resolve.get(), JS_UNDEFINED, 1, &obj);

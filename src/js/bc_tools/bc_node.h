@@ -17,7 +17,7 @@ private:
     blst_cpp::PublicKey bls_pk;
     std::string ed_pk;
     std::string ip;
-    std::map<ADDRESS_id /*user*/, int64_t> stakes;
+    std::map<ADDRESS_id /*user*/, i128> stakes;
     bool enabled=true;
 public:
     TIME_mks last_update;         // момент последнего alive (0 = ещё не пинговал — sentinel)
@@ -54,7 +54,7 @@ public:
         
         n.ip=ip;
         n.name=name_;
-        n.stake_A=0;
+        n.stake_A=i128(0);
         for(auto &z: stakes)
         {
             n.stake_A+=z.second;
@@ -101,7 +101,7 @@ public:
         }
         return ret;
     }
-    int64_t get_user_stake(const ADDRESS_id& user) const
+    i128 get_user_stake(const ADDRESS_id& user) const
     {
         
         auto it = stakes.find(user);
@@ -109,14 +109,14 @@ public:
         {
             return it->second;
         }
-        return 0;
+        return i128(0);
     }
     blst_cpp::PublicKey get_bls_pk() const
     {
         
         return bls_pk;
     }
-    std::map<ADDRESS_id, int64_t> getStakes() const
+    std::map<ADDRESS_id, i128> getStakes() const
     {
         
         return stakes;
