@@ -59,9 +59,12 @@ void Node::Service::apply_slash(const REF_getter< MsgData::Slash>&s , const rout
 
     // ── субблок раунда (нужен offer_hash для BlockInfo) ──────────────────
     auto rit=bt.block_status->rounds.find(round);
-    if(rit==bt.block_status->rounds.end() || subblock<0 || subblock>=(int)rit->second->subblocks.size())
+    if(rit==bt.block_status->rounds.end())
+        throw CommonError("apply_slash: round=%d not found", round);
+    auto sit=rit->second->subblocks.find(subblock);
+    if(sit==rit->second->subblocks.end())
         throw CommonError("apply_slash: round=%d subblock=%d not found", round, subblock);
-    auto& sb=rit->second->subblocks[subblock];
+    auto& sb=sit->second;
 
     // Базовый аттач не нужен: слэш — самостоятельный переход состояния,
     // его att_data_hash сам по себе участвует в сравнении BlockInfo при консенсусе.
@@ -137,6 +140,9 @@ void Node::Service::apply_slash(const REF_getter< MsgData::Slash>&s , const rout
     rsp->round=round;
     rsp->subblock=subblock;
     rsp->slash=true;          // голос за состояние ПОСЛЕ слэша
+    // один голос на (позиция, стадия): после рестарта второй подписи быть не должно
+    if(!vote_once(vote_key(round,subblock,"slash"),blockInfo))
+        return;
     rsp->sign(my_sk_bls);
 
     // результат — в кеш, чтобы повторный разбор статуса не слэшил дважды
@@ -147,8 +153,54 @@ void Node::Service::apply_slash(const REF_getter< MsgData::Slash>&s , const rout
     pass_NodeMsgRSP(rsp.get(),route);
 }
 
-bool Node::Service::subblock_process(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
-                               const REF_getter<BlockMetaFull>& mf)
+THASH_id Node::Service::vote_key(int round, int subblock, const char* stage)
+{
+    return blake2b_hash(prev_root_hash_Z().container + "/" + std::to_string(round) + "/" +
+                        std::to_string(subblock) + "/" + stage);
+}
+
+bool Node::Service::vote_once(const THASH_id& k, const REF_getter<MsgData::BlockInfo>& info)
+{
+    // disk=true: запись переживает рестарт внутри блока
+    auto rec=data_cache_get(k,true);
+    if(rec.valid())
+    {
+        if(rec->getHash()==info->getHash())
+            return true;          // тот же голос — повтор безопасен, не эквивокация
+        logNode("vote_once: за позицию %s уже подписан другой BlockInfo (%s), отказ @#462",
+                k.str().c_str(), rec->getHash().str().c_str());
+        return false;
+    }
+    data_cache_add(k,info.get(),true);    // write-ahead: ДО отправки голоса
+    return true;
+}
+
+std::vector<std::string> Node::Service::dl_sources(const REF_getter<MsgData::SubBlock>& b, const REF_getter<BlockMetaFull>& mf)
+{
+    std::vector<std::string> ret;
+    ret.push_back(mf->leader_ip);
+    std::set<NODE_id> ns;
+    for(auto& z: b->accepted)
+        for(auto& n: z.second->node_validators) ns.insert(n);
+    for(auto& z: b->slash)
+        for(auto& n: z.second->node_validators) ns.insert(n);
+    for(auto& ip: mf->getIPs(ns))
+        if(!ip.empty()) ret.push_back(ip);
+    return ret;
+}
+
+void Node::Service::wake_status(const route_t& route)
+{
+    auto& bt=l_blocks[prev_root_hash_Z()];
+    if(!bt.block_status.valid()) return;
+    BlockStatusREQ(bt.block_status.get(), this_node_name, route, nullptr);
+}
+
+Node::subblock_rc Node::Service::subblock_process(int round, int subblock, const route_t& route,
+                               const REF_getter<MsgData::SubBlock>& b,
+                               const REF_getter<BlockMetaFull>& mf,
+                               std::vector<REF_getter<MsgData::attachment_data>>& atts,
+                               REF_getter<MsgData::BlockAcceptedREQ>& last_cert)
 {
     // auto b=rd->subblocks[subblock];
     bool signed_by_me=false;
@@ -162,15 +214,15 @@ bool Node::Service::subblock_process(int round, int subblock, const route_t& rou
     }
     if(is_in_committe_me && !signed_by_me)
     {
-        // auto oh=b->offer_hash
-        async_dl({b->offer_hash},{mf->leader_ip},[this,b, route,round,subblock](bool ok){
-            auto d=data_cache_get(blake2b_hash(b->offer_hash.container+"processed_offer"));
-            if(d.valid())
-            process_offer( b->offer_hash,b, route,round, subblock);
-            data_cache_add(blake2b_hash(b->offer_hash.container+"processed_offer"), new MsgData::Integer(1));
-
-        });
-        return false;
+        // Оффер обычно уже в кеше (бродкаст). Если нет — тянем и вернёмся сюда же.
+        if(!data_cache_get(b->offer_hash).valid())
+        {
+            logNode("subblock_process: оффера %s нет — качаю", b->offer_hash.str().c_str());
+            async_dl({b->offer_hash}, dl_sources(b,mf), [this,route](bool){ wake_status(route); });
+            return SUB_WAIT;
+        }
+        process_offer(b->offer_hash, b, route, round, subblock);
+        return SUB_WAIT;    // исполнение изменило состояние — ждём следующий статус
     }
     
     i128 maxstake_committe=i128(0);
@@ -203,6 +255,13 @@ bool Node::Service::subblock_process(int round, int subblock, const route_t& rou
     bool quorum_committe=(maxstake_committe*100)/mf->full_stake_committe > QUORUM;
     bool quorum_all=(maxstake_all*100)/mf->full_stake_all > QUORUM;
 
+    // Комитет и сеть должны сойтись на одном хеше: если их большинства разные,
+    // значит кто-то подписал другой результат — статус несогласован.
+    if(winner_commitee!=winner_all)
+        throw CommonError("subblock_process: winner_commitee %s != winner_all %s (offer=%s round=%d subblock=%d)",
+                          winner_commitee.str().c_str(), winner_all.str().c_str(),
+                          b->offer_hash.str().c_str(), round, subblock);
+
     bool has_slash=data_cache_get(blake2b_hash(b->offer_hash.container+"slash")).valid();
     
     i128 maxstake_slash=i128(0);
@@ -222,6 +281,17 @@ bool Node::Service::subblock_process(int round, int subblock, const route_t& rou
 
     }
     bool quorum_slash=(maxstake_slash*100)/mf->full_stake_all > QUORUM;
+
+    // Серт последней стадии: сначала accept, в логике слэша перекрывается на slash.
+    // Отдельная проверка «был ли слэш / был ли по нему кворум» тогда не нужна —
+    // это закодировано самим значением lastCert.
+    if(quorum_all)
+    {
+        last_cert=b->accepted[winner_all];
+        if(!last_cert->blockInfo.valid())
+            throw CommonError("subblock_process: accepted cert without blockInfo @#452");
+        atts.push_back(att_from_cache(last_cert->blockInfo->att_data_hash));
+    }
     
     /// проверка на слеш.
     std::set<NODE_id> slashed;
@@ -257,17 +327,19 @@ bool Node::Service::subblock_process(int round, int subblock, const route_t& rou
         auto &ba=b->accepted[winner_all];
         if(!ba->node_validators.count(this_node_name))
         {
-            async_dl({ba->blockInfo->att_data_hash},{mf->leader_ip},[this,ba, route,round,subblock](bool ok){
-
-                apply_diffs(ba->blockInfo->att_data_hash, route,round, subblock);
-
-            });
-            return false;
-
+            if(!ba->blockInfo.valid())
+                throw CommonError("subblock_process: accepted cert without blockInfo @#460");
+            const THASH_id ah=ba->blockInfo->att_data_hash;
+            if(!data_cache_get(ah).valid())
+            {
+                logNode("subblock_process: att_data %s нет — качаю", ah.str().c_str());
+                async_dl({ah}, dl_sources(b,mf), [this,route](bool){ wake_status(route); });
+                return SUB_WAIT;
+            }
+            apply_diffs(ah, route, round, subblock);
+            return SUB_WAIT;    // состояние изменилось — ждём следующий статус
         }
     }
-    // bool quorum_slash=false;
-    bool slash_quorum=false;
     if(quorum_all)
     {
         if(has_slash)
@@ -275,37 +347,23 @@ bool Node::Service::subblock_process(int round, int subblock, const route_t& rou
             auto sl=data_cache_get(blake2b_hash(b->offer_hash.container+"slash"));
             if(sl.valid())
             {
-                /// втп
                 auto *s= dynamic_cast<MsgData::Slash*>(sl.get());
                 if(!s) throw CommonError("if(!s) 234##");
                 if(!data_cache_get(blake2b_hash(b->offer_hash.container+"slash_applied")).valid())
                 {
                     apply_slash(s,route,round,subblock);
                     data_cache_add(blake2b_hash(b->offer_hash.container+"slash_applied"), new MsgData::Integer(1));
-                    return false;
+                    return SUB_WAIT;
                 }
-
-                // slash_quorum=false;
-
-                i128 slash_maxstake=i128(0);
-                THASH_id slash_winner;
-                for(auto& z:b->slash)
+                // слэш набрал кворум — он последняя стадия и перекрывает accept
+                if(quorum_slash)
                 {
-                    i128 stake=i128(0);
-                    for(auto &x: z.second->node_validators)
-                    {
-                        stake+=mf->getPrevStake(x);
-                    }
-                    if(stake>slash_maxstake)
-                    {
-                        slash_maxstake=stake;
-                        slash_winner=z.first;
-                    }
+                    last_cert=b->slash[winner_slash];
+                    if(!last_cert->blockInfo.valid())
+                        throw CommonError("subblock_process: slash cert without blockInfo @#453");
+                    atts.push_back(att_from_cache(last_cert->blockInfo->att_data_hash));
                 }
-                slash_quorum=(slash_maxstake*100)/mf->full_stake_all > QUORUM;
-
             }
-
         }
         // auto sl=data_cache_get(blake2b_hash(b->offer_hash.container+"slash"));
         // slash_quorum=false;
@@ -332,13 +390,11 @@ bool Node::Service::subblock_process(int round, int subblock, const route_t& rou
 
     // }
     
-    if(quorum_all && 
-        (!has_slash || (has_slash && quorum_slash)) && b->last)
-    {
-        return true;
-    }
-    // finalize_round(round,route,atts);
-    return false;
+    if(!last_cert.valid())
+        return SUB_WAIT;        // кворума нет — ждём голоса
+    if(b->last)
+        return SUB_FINAL;       // лидер закрыл цепочку, серт последней стадии есть
+    return SUB_NEXT;
 }
 bool Node::Service::verify_subblock_sigs(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
                                const REF_getter<BlockMetaFull>& mf)
@@ -354,14 +410,14 @@ bool Node::Service::verify_subblock_sigs(int round, int subblock, const route_t&
         {
             auto pk=mf->getBlsPk(n);
             if(!pk)
-                return false;
+                return SUB_WAIT;
             pks.push_back(*pk);
             i128 s=(i128)0;
         }
         if(pks.size())
         {
             if(!acc->agg_sig.verify(pks,ih.first.container))
-                return false;
+                return SUB_WAIT;
 
         }
     }
@@ -374,14 +430,14 @@ bool Node::Service::verify_subblock_sigs(int round, int subblock, const route_t&
         {
             auto pk=mf->getBlsPk(n);
             if(!pk)
-                return false;
+                return SUB_WAIT;
             pks.push_back(*pk);
             i128 s=(i128)0;
         }
         if(pks.size())
         {
             if(!acc->agg_sig.verify(pks,ih.first.container))
-                return false;
+                return SUB_WAIT;
 
         }
     }
@@ -392,7 +448,8 @@ bool Node::Service::verify_subblock_sigs(int round, int subblock, const route_t&
 
 
 // ── единая шина статуса блока ──────────────────────────────────────────
-bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_id& src_node, const route_t& route)
+bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_id& src_node,
+                                   const route_t& route, const bcEvent::NodeMsgREQ* env)
 {
     MUTEX_INSPECTOR;
     // (void)src_node; (void)route;
@@ -415,6 +472,39 @@ bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_
     // Содержимое освежаем на каждом статусе: лидер добавляет серты в
     // rounds[round].subblocks по мере голосования (hb при этом тот же).
     bt.block_status=e;
+
+    // Улика: подпись лидера над байтами статуса. Берём из конверта сразу,
+    // чтобы потом (при расхождении/форке) не искать payload заново.
+    const THASH_id payload_hash = env ? blake2b_hash(env->msg_payload) : THASH_id();
+    if(env)
+    {
+        // конверт целиком: дедуп по хешу payload, подпись берётся из него же
+        bt.statuses[payload_hash]=env;
+
+        // Форк статуса: по одному и тому же (round, subblock) лидер уже присылал
+        // другой субблок. Здесь только фиксируем — слеш лидера отложен.
+        for(auto& r: e->rounds)
+        {
+            for(auto& s: r.second->subblocks)
+            {
+                const auto key=std::make_pair(r.first,s.first);
+                const auto head=std::make_pair(s.second->offer_hash,s.second->att_data_hash);
+                auto it=bt.subblock_heads.find(key);
+                if(it==bt.subblock_heads.end())
+                {
+                    bt.subblock_heads[key]=head;
+                    continue;
+                }
+                if(it->second.first!=head.first || it->second.second!=head.second)
+                    logNode("BlockStatusREQ: ФОРК статуса round=%d subblock=%d: "
+                            "было offer=%s att=%s, стало offer=%s att=%s; payload=%s @#461",
+                            key.first,key.second,
+                            it->second.first.str().c_str(),it->second.second.str().c_str(),
+                            head.first.str().c_str(),head.second.str().c_str(),
+                            payload_hash.str().c_str());
+            }
+        }
+    }
 
 
     if (!sync_in_progress && e->hb.valid() && e->hb->prev_root_hash_1 != prev_root_hash_Z())
@@ -439,29 +529,42 @@ bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_
         pass_NodeMsgRSP(r.get(),route);
     }
 
-    for(auto& z:bt.block_status->rounds)
+    // ── субблоки текущего раунда: консенсус по цепочке ──────────────────
+    // Субблоки последовательны: как только один не готов — дальше не идём.
+    // Аттачи и серт копятся по ходу, финализация — здесь, а не в subblock_process.
+    auto round_it=bt.block_status->rounds.find(mf->round);
+    if(round_it!=bt.block_status->rounds.end())
     {
-        for(auto &x: z.second->subblocks)
+        std::vector<REF_getter<MsgData::attachment_data>> atts;
+        REF_getter<MsgData::BlockAcceptedREQ> last_cert=nullptr;
+        for(auto& kv: round_it->second->subblocks)   // map по индексу субблока
         {
-            // verify_subblock_sigs(z.first,x)
-        }
-    }
-    // ── субблоки текущего раунда: подписи, догрузка данных, действие ────
-    // Данные, которых нет в кеше, тянем через async_dl и возвращаемся сюда же.
-    {
-        /// TODOY: сделано — тут остаётся только отдача тх и вызов verify_subblock_sigs.
-        /// (process_status_subblock пока нужен: в нём async_dl и apply_diffs для не-комитета)
-        auto round_it=bt.block_status->rounds.find(mf->round);
-        if(round_it!=bt.block_status->rounds.end())
-        {
-            std::vector<THASH_id> offers;
-            offers.reserve(round_it->second->subblocks.size());
-            for(auto& s: round_it->second->subblocks)
-                offers.push_back(s->offer_hash);
-            // for(auto& h: offers)
-            /// TODOY: пока не выкинуто: process_status_subblock делает async_dl (догрузку)
-            /// и apply_diffs для не-комитета; в verify_subblock_sigs — только process_offer комитета.
-                // process_status_subblock(h,mf->round,route);
+            // подписи проверяем ДО входа в subblock_process: там только консенсус
+            if(!verify_subblock_sigs(mf->round,kv.first,route,kv.second,mf))
+            {
+                // битый статус: виноват лидер (он обязан проверять подписи до
+                // включения в агрегат). Конверт даёт улику — подпись лидера над payload.
+                if(env)
+                    logNode("BlockStatusREQ: subblock %d offer=%s: подписи не сходятся; "
+                            "лидер=%s sig=%zu payload=%s @#456",
+                            kv.first,kv.second->offer_hash.str().c_str(),
+                            env->node_signer.container.c_str(), env->signature.size(),
+                            blake2b_hash(env->msg_payload).str().c_str());
+                else
+                    logNode("BlockStatusREQ: subblock %d offer=%s: подписи не сходятся (без конверта) @#457",
+                            kv.first,kv.second->offer_hash.str().c_str());
+                return true;
+            }
+            switch(subblock_process(mf->round,kv.first,route,kv.second,mf,atts,last_cert))
+            {
+            case SUB_WAIT:
+                return true;                 // не устоялся — ждём следующий статус
+            case SUB_NEXT:
+                continue;                    // устоялся, идём к следующему
+            case SUB_FINAL:
+                finalize_round(mf->round,route,atts,last_cert);
+                return true;
+            }
         }
     }
     return true;

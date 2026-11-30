@@ -125,6 +125,10 @@ int write_granules_batch(const _db_to_save &v) override
         return true;
     };
 
+    for (const auto& key : v.erases) {
+        batch.Delete(key);
+        if (++n % CHUNK == 0 && !flush()) return 1;
+    }
     for (const auto& [key, data] : v.cells) {
         batch.Put(key, data);
         if (++n % CHUNK == 0 && !flush()) return 1;

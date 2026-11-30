@@ -1,7 +1,7 @@
 #pragma once
 #include "md_Base.h"
 #include "md_attachment_data.h"
-#include "md_BlockAccepted2REQ.h"
+
 #include "md_ValidateBlockREQ.h"
 namespace MsgData
 {
@@ -9,7 +9,7 @@ namespace MsgData
     {
 
         BlockDBStore():Base(msgid::BlockDBStore),
-            blockAccepted2REQ(new BlockAccepted2REQ())
+            block(new BlockAcceptedREQ())
 
         {
 
@@ -19,7 +19,7 @@ namespace MsgData
             return new BlockDBStore();
         }
 
-        REF_getter<BlockAccepted2REQ> blockAccepted2REQ;
+        REF_getter<BlockAcceptedREQ> block;
 
         std::vector<THASH_id> tx_hashes;
         std::map<std::string, std::string> diffs;
@@ -27,7 +27,7 @@ namespace MsgData
 
         void update(Blake2bHasher& h) const
         {
-            blockAccepted2REQ->update(h);
+            block->update(h);
             for(auto& z: tx_hashes)
             {
                 h.update(z.container);
@@ -44,7 +44,7 @@ namespace MsgData
             XTRY;
             MUTEX_INSPECTOR;
             Base::pack(b);
-            b<<blockAccepted2REQ;
+            b<<block;
             b<<tx_hashes;
             b<<diffs;
             b<<att_data;
@@ -55,7 +55,7 @@ namespace MsgData
             XTRY;
             MUTEX_INSPECTOR;
             Base::unpack(b);
-            b>>blockAccepted2REQ;
+            b>>block;
             b>>tx_hashes;
             b>>diffs;
             b>>att_data;

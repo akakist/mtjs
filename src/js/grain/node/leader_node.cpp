@@ -38,6 +38,10 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
         return true;
     }
 
+    // без этого ниже разыменование пустых REF (в дебаге бросает, в релизе сегфолт)
+    if(!r->blockInfo.valid() || !r->blockInfo->heart_beat.valid())
+        throw CommonError("ValidateBlockRSP: no blockInfo/heart_beat @#447");
+
     if (r->blockInfo->heart_beat->prev_root_hash_1 != prev_root_hash_Z())
     {
         logNode("ValidateBlockRSP: validated block prev_root_hash not matching with current prev_root_hash from %s", src_node.container.c_str());

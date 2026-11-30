@@ -1081,8 +1081,8 @@ bool MTJS::Service::ClientTxSubscribeRSP(const bcEvent::ClientTxSubscribeRSP *e)
 
     JSScope<10, 10> scope1(js_ctx);
 
-    bool finalized = e->blockAccepted2REQ.valid();
-    JSValue js_block = js_block_new(js_ctx, e->blockAccepted2REQ, e->att_data, e->tx_hashes, finalized);
+    bool finalized = e->block.valid();
+    JSValue js_block = js_block_new(js_ctx, e->block, e->att_data, e->tx_hashes, finalized);
     scope1.addValue(js_block);
     if (JS_IsException(js_block)) {
         logErr2("ClientTxSubscribeRSP: js_block_new exception");

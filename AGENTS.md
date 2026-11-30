@@ -28,12 +28,19 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
 ## Ключевые конвенции
 - `REF_getter<T>` — владение; `new ...`; `Refcountable(const char* nm)` без default-ctor.
 - `TIME_mks` (мкс, поле `.v`), `TTL_mks`, `to_mks()`, `TIME_sec`; `iUtils->getNow()` = wall-clock µs.
-- `epoch_current()` = `prev_block->new_epoch + 1` (детерминированно; у первого блока 0).
+- `epoch_current()` = `prev_block->blockInfo->heart_beat->new_epoch + 1` (детерминированно; у первого блока 0).
 - Паттерн `getXNoCreateConst(...)` — const-доступ без создания (NodeMsgSource).
 - `MUTEX_INSPECTOR`, `JSI_GetContextOpaque`/`JSI_SetContextOpaque` (контекст вызова).
 - Снапшот/грязность: аксессор делает markDirty; `update_time` только монотонно (`t > _update_time`).
 - `i128` — всегда явная инициализация `i128 x=i128(0);` (дефолт и так 0, но так не приходится перепроверять).
-- Логическая ошибка → `CommonError`, а не тихий `return`. Штатные ожидания (идёт sync, `last` не выставлен) — лог + выход.
+- **Правило по исключениям:** бросаем `CommonError` на **любую** нештатную ситуацию.
+  В ходе отладки такие места разруливаются проверками, чтобы по факту исключение не
+  срабатывало. Исключение дорогое, но оно и не должно происходить в норме.
+- Каждому новому `throw` даём искомый маркер вида `@#NNN` (нумерация сквозная) —
+  в редакторе ищется `@#4` и сразу видны все места.
+- Штатные ожидания (идёт sync, `last` не выставлен, пустая цепочка) — лог + выход, не исключение.
+- `data_cache_add(k, nullptr)` **запрещён** (бросает): флаг с null-ом молча не выставится.
+  Флаги в кеше — только `MsgData::Integer(1)`.
 - `REF_getter::operator->` в дебаге бросает на null: где ключ обязан быть — `[]` + `->`, а не `find` + проверки.
 - `XTRY`/`XPASS` (`MUTEX_INSPECTOR_DEBUG`) — только на время поиска бага; именно они разматывают стек в лог.
 
@@ -51,8 +58,10 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
    query: `now`=wall-clock + отдельный `block_timestamp` (чейн, для `query.blockTimestamp`).
    Tx-only поля (roll/emits/value_ptr/fees/deleted_granules) только в `TxContext`.
 2. **Живость** (`8c45a47`): `last_update` (TIME_mks) по подписанному alive-сету (пинг BLS).
-   - PingRSP подписан BLS; агрегат `agg_alive_sig` + `alive_validators` в `BlockAccepted2REQ`.
-   - `mark_activity` (execute_block): для alive-сета → `activity._update_time` (GC) + `node.last_update` (кэш).
+   - PingRSP подписан BLS; полей `agg_alive_sig`/`alive_validators` в коде пока НЕТ
+     (в `BlockAcceptedREQ` их нет) — пинг-серт в блоке ещё не реализован.
+   - `mark_activity` (execute_block): alive-сет = `prev_block->node_validators`;
+     для него → `activity._update_time` (GC) + `node.last_update` (кэш).
    - vne = `enabled && node_active`; `node_active`: `last_update==0` → true (sentinel «ещё не пинговал»),
      иначе `block_ts - last_update <= 60с`.
    - Лидер: `current_leader()` = `committee[slot % size]`; блок доделывается с замороженным `cli.node_leader`.
@@ -78,6 +87,9 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
 - `chk-state1`: `tx_count` состояния не растёт (ячейка состояния читается детачнутой).
 
 ## Важное
+- **`prev_block` — это `BlockAcceptedREQ`** (`BlockAccepted2REQ` удалён). Формат
+  `...last_block...` в БД от этого изменился: состояние старых баз не читается,
+  требуется сброс (`src/js/ts/dist/db*`, `storage/db*`).
 - Тестовые leveldb (`src/js/ts/dist/db*`, `src/js/ts/dist/storage/db*`) — в `.gitignore`, не коммитить.
 - Мусор (`rs.sh`, `apply_edit`, `*.tar`, `*.patch`, `dist/z`, `*.tsbuildinfo`) — не коммитить.
 - **Никакого `git add -A` / `git add .`** — только явные пути пофайлово.

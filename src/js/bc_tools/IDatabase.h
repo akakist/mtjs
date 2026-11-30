@@ -16,7 +16,7 @@
 #include "md/md_BlockAcceptedREQ.h"
 #include "md/md_ValidateBlockRSP.h"
 #include "md/md_BlockDiffValidateRSP.h"
-#include "md/md_BlockAccepted2REQ.h"
+
 #include "bc_contract_balance.h"
 #include "bc_state.h"
 
@@ -32,8 +32,8 @@ struct IDatabase: public Refcountable
     IDatabase():Refcountable("Idatabse") {}
 };
 
-REF_getter<Cellable>  getRoot(IDatabase *db, const REF_getter<MsgData::BlockAccepted2REQ>& pb);
-REF_getter<MsgData::BlockAccepted2REQ> load_last_block(IDatabase *db);
+REF_getter<Cellable>  getRoot(IDatabase *db, const REF_getter<MsgData::BlockAcceptedREQ>& pb);
+REF_getter<MsgData::BlockAcceptedREQ> load_last_block(IDatabase *db);
 REF_getter<MsgData::BlockInfo> load_signed_block(IDatabase *db);
 void store_signed_block(IDatabase *db, const REF_getter<MsgData::BlockInfo> &bi);
 
