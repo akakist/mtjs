@@ -36,7 +36,6 @@ QUORUM.h
 s_ed.h
 t_params.h
 THASH_id.h
-tr_exec.h
 TRANSACTION_id.h
 tree.h
 TypedStr.h

@@ -275,9 +275,9 @@ namespace Node
         struct dl_task
         {
             int64_t id = 0;
-            std::set<THASH_id> need, have;
-            std::vector<std::string> sources;
-            size_t next_source = 0;
+            THASH_id need;
+            std::string source;
+            // size_t next_source = 0;
             std::function<void(bool)> done;
             int64_t deadline_mks = 0;
         };
@@ -302,8 +302,8 @@ namespace Node
         /// Закинуть в кеш диффы/att_data/список tx (их getHash — ключи).
         // void cacheBlockPayloads(const REF_getter<MsgData::attachment_data>& att);
         /// Асинхронно получить данные по хешам из sources; done(true/false).
-        void async_dl(const std::vector<THASH_id>& hashes,
-                      const std::vector<std::string>& sources,
+        void async_dl(const THASH_id& hashes,
+                      const std::string& sources,
                       std::function<void(bool)> done);
         void requestNextDlSource(dl_task& t);
         std::string self_ip();
@@ -311,15 +311,15 @@ namespace Node
         /// Источники для async_dl — ip подписавших субблок: данные у них точно есть.
         /// Ключ записи голоса: позиция + стадия ("accept"/"slash"). Не зависит от
         /// offer_hash — иначе подмена оффера лидером обходила бы защиту.
-        THASH_id vote_key(int round, int subblock, const char* stage);
+        // THASH_id vote_key(int round, int subblock, const char* stage);
         /// Write-ahead: один голос на (позиция, стадия). false — уже подписывали
         /// другое, подписывать нельзя (это была бы доказуемая эквивокация).
-        bool vote_once(const THASH_id& k, const REF_getter<MsgData::BlockInfo>& info);
+        // bool vote_once(const THASH_id& k, const REF_getter<MsgData::BlockInfo>& info);
 
         /// Откуда тянуть оффер/аттач: лидер первым, затем подписанты субблока.
         std::vector<std::string> dl_sources(const REF_getter<MsgData::SubBlock>& b, const REF_getter<BlockMetaFull>& mf);
-        /// Колбэк async_dl: только будит идемпотентную обработку статуса (не мутирует состояние).
-        void wake_status(const route_t& route);
+        // /// Колбэк async_dl: только будит идемпотентную обработку статуса (не мутирует состояние).
+        // void wake_status(const route_t& route);
         /// Обработка одного субблока текущего статуса: проверка подписей, стадии
         /// (голос за оффер → кворум комитета → apply диффов → кворум диффов → финал),
         /// догрузка отсутствующих данных через async_dl.
@@ -352,7 +352,7 @@ namespace Node
         }
         // Подписанный нами BlockInfo (замок): не даёт подписать два блока на одной высоте.
         // Хранится в БД под "...signed_block...", подгружается при старте.
-        REF_getter<MsgData::BlockInfo> block_lock;
+        // REF_getter<MsgData::BlockInfo> block_lock;
         REF_getter<MsgData::BlockAcceptedREQ> prev_block;
 
         // ── Шаг 3: сертификат 2/3 за (epoch, root) ──────────────────────────
@@ -479,11 +479,11 @@ namespace Node
         // void resetBlockExpired(const NODE_id &n);
         // bool on_NodeNotResponded(const bcEvent::NodeNotRespondedREQ *e);
         void collect_granules_since_blocktimestamp(Cellable *c, IDatabase *db, TIME_mks block_timestamp, std::vector<std::pair<std::string,std::string>>&dbdump, int64_t& cnt, const route_t &route);
-        void process_offer(const THASH_id & offer, const REF_getter<MsgData::SubBlock>& status, const route_t &route, int round, int subblock);
+        void process_offer(const THASH_id & offer, const REF_getter<MsgData::SubBlock>& status, const route_t &route, int round, int subblock, const REF_getter<MsgData::HeartBeatREQ>& hb);
         // std::map<THASH_id,REF_getter<MsgData::Base>> cache;
         
 
-        void apply_diffs(const THASH_id &att_hash, const route_t& route, int round, int subblock);
+        void apply_diffs(const THASH_id &att_hash, const route_t& route, int round, int subblock, const REF_getter<MsgData::BlockInfo>& b);
         void apply_slash(const REF_getter< MsgData::Slash>&s , const route_t& route, int round, int subblock);
 
         bool verify_subblock_sigs(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
@@ -492,7 +492,7 @@ namespace Node
                              const REF_getter<MsgData::SubBlock>& b,
                              const REF_getter<BlockMetaFull>& mf,
                              std::vector<REF_getter<MsgData::attachment_data>>& atts,
-                             REF_getter<MsgData::BlockAcceptedREQ>& last_cert);
+                             REF_getter<MsgData::BlockAcceptedREQ>& last_cert,const REF_getter<MsgData::HeartBeatREQ>& hb);
 
 
     };

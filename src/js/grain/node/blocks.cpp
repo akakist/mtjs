@@ -141,8 +141,8 @@ void Node::Service::apply_slash(const REF_getter< MsgData::Slash>&s , const rout
     rsp->subblock=subblock;
     rsp->slash=true;          // голос за состояние ПОСЛЕ слэша
     // один голос на (позиция, стадия): после рестарта второй подписи быть не должно
-    if(!vote_once(vote_key(round,subblock,"slash"),blockInfo))
-        return;
+    // if(!vote_once(vote_key(round,subblock,"slash"),blockInfo))
+    //     return;
     rsp->sign(my_sk_bls);
 
     // результат — в кеш, чтобы повторный разбор статуса не слэшил дважды
@@ -153,27 +153,27 @@ void Node::Service::apply_slash(const REF_getter< MsgData::Slash>&s , const rout
     pass_NodeMsgRSP(rsp.get(),route);
 }
 
-THASH_id Node::Service::vote_key(int round, int subblock, const char* stage)
-{
-    return blake2b_hash(prev_root_hash_Z().container + "/" + std::to_string(round) + "/" +
-                        std::to_string(subblock) + "/" + stage);
-}
+// THASH_id Node::Service::vote_key(int round, int subblock, const char* stage)
+// {
+//     return blake2b_hash(prev_root_hash_Z().container + "/" + std::to_string(round) + "/" +
+//                         std::to_string(subblock) + "/" + stage);
+// }
 
-bool Node::Service::vote_once(const THASH_id& k, const REF_getter<MsgData::BlockInfo>& info)
-{
-    // disk=true: запись переживает рестарт внутри блока
-    auto rec=data_cache_get(k,true);
-    if(rec.valid())
-    {
-        if(rec->getHash()==info->getHash())
-            return true;          // тот же голос — повтор безопасен, не эквивокация
-        logNode("vote_once: за позицию %s уже подписан другой BlockInfo (%s), отказ @#462",
-                k.str().c_str(), rec->getHash().str().c_str());
-        return false;
-    }
-    data_cache_add(k,info.get(),true);    // write-ahead: ДО отправки голоса
-    return true;
-}
+// bool Node::Service::vote_once(const THASH_id& k, const REF_getter<MsgData::BlockInfo>& info)
+// {
+//     // disk=true: запись переживает рестарт внутри блока
+//     auto rec=data_cache_get(k,true);
+//     if(rec.valid())
+//     {
+//         if(rec->getHash()==info->getHash())
+//             return true;          // тот же голос — повтор безопасен, не эквивокация
+//         logNode("vote_once: за позицию %s уже подписан другой BlockInfo (%s), отказ @#462",
+//                 k.str().c_str(), rec->getHash().str().c_str());
+//         return false;
+//     }
+//     data_cache_add(k,info.get(),true);    // write-ahead: ДО отправки голоса
+//     return true;
+// }
 
 std::vector<std::string> Node::Service::dl_sources(const REF_getter<MsgData::SubBlock>& b, const REF_getter<BlockMetaFull>& mf)
 {
@@ -189,18 +189,19 @@ std::vector<std::string> Node::Service::dl_sources(const REF_getter<MsgData::Sub
     return ret;
 }
 
-void Node::Service::wake_status(const route_t& route)
-{
-    auto& bt=l_blocks[prev_root_hash_Z()];
-    if(!bt.block_status.valid()) return;
-    BlockStatusREQ(bt.block_status.get(), this_node_name, route, nullptr);
-}
+// void Node::Service::wake_status(const route_t& route)
+// {
+//     auto& bt=l_blocks[prev_root_hash_Z()];
+//     if(!bt.block_status.valid()) return;
+//     BlockStatusREQ(bt.block_status.get(), this_node_name, route, nullptr);
+// }
 
 Node::subblock_rc Node::Service::subblock_process(int round, int subblock, const route_t& route,
                                const REF_getter<MsgData::SubBlock>& b,
                                const REF_getter<BlockMetaFull>& mf,
                                std::vector<REF_getter<MsgData::attachment_data>>& atts,
-                               REF_getter<MsgData::BlockAcceptedREQ>& last_cert)
+                               REF_getter<MsgData::BlockAcceptedREQ>& last_cert,
+                                const REF_getter<MsgData::HeartBeatREQ>& hb)
 {
     // auto b=rd->subblocks[subblock];
     bool signed_by_me=false;
@@ -215,13 +216,17 @@ Node::subblock_rc Node::Service::subblock_process(int round, int subblock, const
     if(is_in_committe_me && !signed_by_me)
     {
         // Оффер обычно уже в кеше (бродкаст). Если нет — тянем и вернёмся сюда же.
-        if(!data_cache_get(b->offer_hash).valid())
-        {
-            logNode("subblock_process: оффера %s нет — качаю", b->offer_hash.str().c_str());
-            async_dl({b->offer_hash}, dl_sources(b,mf), [this,route](bool){ wake_status(route); });
-            return SUB_WAIT;
-        }
-        process_offer(b->offer_hash, b, route, round, subblock);
+        // if(!data_cache_get(b->offer_hash).valid())
+        auto key= "lock-process"+prev_root_hash_Z().container+"/"+std::to_string(round)+"/"+std::to_string(subblock);
+        auto hkey=blake2b_hash(key);
+        async_dl(b->offer_hash, mf->leader_ip, [this,route,b,round,subblock,hkey,hb](bool){
+                    if(!data_cache_get(hkey).valid())
+                    {
+                        logNode("process_offer: оффер %s", b->offer_hash.str().c_str());
+                        process_offer(b->offer_hash, b, route, round, subblock, hb);
+                        data_cache_add(hkey,new MsgData::Integer(1));
+                    }
+                });
         return SUB_WAIT;    // исполнение изменило состояние — ждём следующий статус
     }
     
@@ -329,15 +334,21 @@ Node::subblock_rc Node::Service::subblock_process(int round, int subblock, const
         {
             if(!ba->blockInfo.valid())
                 throw CommonError("subblock_process: accepted cert without blockInfo @#460");
-            const THASH_id ah=ba->blockInfo->att_data_hash;
-            if(!data_cache_get(ah).valid())
-            {
-                logNode("subblock_process: att_data %s нет — качаю", ah.str().c_str());
-                async_dl({ah}, dl_sources(b,mf), [this,route](bool){ wake_status(route); });
+            // const THASH_id ah=ba->blockInfo->att_data_hash;
+                // logNode("subblock_process: att_data %s нет — качаю", ah.str().c_str());
+            logNode("subblock_process: before apply_diffs: attdata '%s'",ba->blockInfo->att_data_hash.str().c_str());
+            auto key= "lock-apply-diffs"+prev_root_hash_Z().container+"/"+std::to_string(round)+"/"+std::to_string(subblock);
+            auto hkey=blake2b_hash(key);
+            async_dl({ba->blockInfo->att_data_hash}, mf->leader_ip, [this,route,round,subblock,hkey,ba](bool){ 
+                if(!data_cache_get(hkey,true).valid())
+                {
+                    logNode("subblock_process: apply_diffs");
+                    
+                    apply_diffs(ba->blockInfo->att_data_hash, route, round, subblock, ba->blockInfo);
+                    data_cache_add(hkey,new MsgData::Integer(1),true);
+                }
+            });
                 return SUB_WAIT;
-            }
-            apply_diffs(ah, route, round, subblock);
-            return SUB_WAIT;    // состояние изменилось — ждём следующий статус
         }
     }
     if(quorum_all)
@@ -555,7 +566,7 @@ bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_
                             kv.first,kv.second->offer_hash.str().c_str());
                 return true;
             }
-            switch(subblock_process(mf->round,kv.first,route,kv.second,mf,atts,last_cert))
+            switch(subblock_process(mf->round,kv.first,route,kv.second,mf,atts,last_cert,e->hb))
             {
             case SUB_WAIT:
                 return true;                 // не устоялся — ждём следующий статус
@@ -567,5 +578,354 @@ bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_
             }
         }
     }
+    return true;
+}
+
+void Node::Service::process_offer(const THASH_id & offer, const REF_getter<MsgData::SubBlock>& status, const route_t &route, 
+    int round, int subblock, const REF_getter<MsgData::HeartBeatREQ>&  hb)
+{
+    auto prev_root_hash=prev_root_hash_Z();
+    b_params b;
+    b.meta=getMetaFull();
+    
+    bool err = false;
+
+    // Лидер детерминирован слотом: блок должен прийти от current_leader().
+    // cli.node_leader (кэш из GetTxREQ) больше не источник истины — иначе нода,
+    // пропустившая GetTxREQ (например, после синка), выпадает из раунда.
+    // Достройку блока новым лидером это допускает: src_node — текущий лидер,
+    // а hb->node_leader может быть предыдущим (кто изначально предложил).
+    // auto cl=t.meta->leader();
+    // {
+    // }
+    if (!err)
+    {
+
+        MUTEX_INSPECTOR;
+        // auto new_root_hash =
+        auto d=data_cache_get(offer);
+        if(!d.valid())
+        {
+            logNode("cannot find offer");
+            return;
+        }
+        auto validateBlockREQ = dynamic_cast<MsgData::ValidateBlockREQ*>(d.get());
+        if(!validateBlockREQ)
+        {
+            logNode("if(!t.validateBlockREQ.valid())");
+            return;
+        }
+        
+
+        auto v = cells::getValuesNoCreateConst(root.get(),db_state.get());
+        b.fees = FeesSnapshot{
+            .gas_per_token        = v->getValue("gas_per_token"),
+            .gas_per_byte         = v->getValue("gas_per_byte"),
+            .gas_per_jsi_step     = v->getValue("gas_per_jsi_step"),
+            .gas_per_hostcall     = v->getValue("gas_per_hostcall"),
+            .gas_per_call         = v->getValue("gas_per_call"),
+            .min_tx_fee           = v->getValue("min_tx_fee"),
+            .gas_node_create      = v->getValue("gas_node_create"),
+            .gas_node_enable      = v->getValue("gas_node_enable"),
+            .gas_node_stake       = v->getValue("gas_node_stake"),
+            .gas_node_update      = v->getValue("gas_node_update"),
+            .gas_node_disable     = v->getValue("gas_node_disable"),
+            .gas_contract_deploy  = v->getValue("gas_contract_deploy"),
+            .gas_create_base      = v->getValue("gas_create_base"),
+            .ttl_seconds_per_gas  = v->getValue("ttl_seconds_per_gas"),
+            .gas_create_address   = v->getValue("gas_create_address"),
+        };
+        b.blockStatusREQ=l_blocks[prev_root_hash_Z()].block_status;
+        auto new_root_hash = execute_block(b, b.blockStatusREQ->hb,validateBlockREQ);
+                
+        std::map<std::string, std::string> diffs;
+        for(auto& z:db_to_save_Z.cells)
+        {
+            if(z.first.size()==32)
+            {
+                diffs[z.first]=z.second;
+            }
+            
+        }
+        std::vector<THASH_id> tx_hashes;
+        for(auto & z:validateBlockREQ->transaction_bodies)
+            tx_hashes.push_back(z->getHash());
+
+        b.att_data->tx_hashes = tx_hashes;
+        b.att_data->diffs = diffs;
+        data_cache_add(b.att_data->getHash(),b.att_data.get());
+        // cacheBlockPayloads(t.att_data);
+
+        if(this_node_name==b.meta->leader().name)
+        {
+            REF_getter<MsgData::BlockDiffValidateREQ> rq=new MsgData::BlockDiffValidateREQ;
+            rq->att_data=b.att_data;
+            logNode("broadcast_MsgEvent_via_broadcaster: att_data %s",rq->att_data->getHash().str().c_str());
+            broadcast_MsgEvent_via_broadcaster(rq.get(),b.meta->tree_all_nodes);
+        }
+
+        logNode("in blockinfo atthash %s",b.att_data->getHash().str().c_str());
+        REF_getter<MsgData::BlockInfo> blockInfo = new MsgData::BlockInfo(new_root_hash,b.att_data->getHash(), offer,b.blockStatusREQ->hb);
+        // blockInfo->offer_hash = offer;   // хеш оффера — в blockInfo
+        // blockInfo->att_data_hash=b.att_data->getHash();
+        // blockInfo->new_root_hash1=new_root_hash;
+        // blockInfo->heart_beat=hb;
+
+        REF_getter<MsgData::ValidateBlockRSP> rsp = new MsgData::ValidateBlockRSP();
+
+        rsp->blockInfo = blockInfo;
+        if (getenv("MTJS_TREE_DUMP")) {
+            std::string dbg;
+            for (auto& z : diffs)
+                dbg += base16::encode(z.first).substr(0,12) + ":" +
+                       base16::encode(blake2b_hash(z.second).container).substr(0,12) + " ";
+            logNode("[DIAG leader diff] n=%zu %s", diffs.size(), dbg.c_str());
+        }
+        // rsp->att_data = t.att_data;
+
+        data_cache_add(b.att_data->getHash(),b.att_data.get());
+
+        // ЗАМОК: не подписываем второй блок на той же высоте.
+        // if (block_lock.valid() && block_lock->heart_beat.valid()
+        //     && block_lock->heart_beat->new_epoch == b.blockStatusREQ->hb->new_epoch
+        //     && block_lock->new_root_hash1 != new_root_hash)
+        // {
+        //     logNode("ValidateBlockRSP: REFUSE — уже подписан другой блок на высоте %lld (lock=%s new=%s)",
+        //             (long long)block_lock->heart_beat->new_epoch,
+        //             block_lock->new_root_hash1.str().c_str(), new_root_hash.str().c_str());
+        //     return;
+        // }
+        rsp->node_validator = this_node_name;
+        rsp->round = round;
+        rsp->subblock = subblock;
+        // один голос на (позиция, стадия): после рестарта второй подписи быть не должно
+        // if(!vote_once(vote_key(round,subblock,"accept"),blockInfo))
+        //     return;
+        rsp->sign(my_sk_bls);
+        logNode("ValidateBlockRSP: подписан epoch=%lld root=%s",
+                (long long)b.blockStatusREQ->hb->new_epoch, new_root_hash.str().c_str());
+        // block_lock = blockInfo;
+
+        // Результат кладём в кеш под тем же ключом, который проверяет
+        // BlockStatusREQ, иначе повторная рассылка статуса переисполнит оффер.
+        // data_cache_add(result_hash,rsp.get());
+        pass_NodeMsgRSP(rsp.get(), route);
+    }
+#ifdef MEMLEAK_CHECK
+    logNode("!!!!!!!!!!!!!! global REF count %d", get_global_refcount());
+    std::vector<std::string> v;
+    // root->print_calcers(v);
+    // for (auto &z : v)
+    // {
+    //     printf("calcer %s\n", z.c_str());
+    // }
+#endif
+    return;
+
+}
+
+
+void Node::Service::apply_diffs(const THASH_id &att_hash, const route_t& route, int round, int subblock, const REF_getter<MsgData::BlockInfo>& b)
+{
+    MUTEX_INSPECTOR;
+
+    Rollback roll;
+    auto d=data_cache_get(att_hash);
+    if(!d.valid())
+        throw CommonError("if(!d.valid()) @345");
+    auto att_data=dynamic_cast<MsgData::attachment_data*>(d.get());
+
+    if(!att_data)
+        throw CommonError("if(!att_data) #8463");
+
+    for(auto& z: att_data->diffs)
+    {
+        if(z.first.size()!=32) throw CommonError("if(z.first.size()!=32)");
+        THASH_id h;
+        h.container=z.first;
+        auto leaf=cells::replaceLeaf(root.get(),db_state.get(), h, &roll,z.second,true);
+    }
+
+    // свёртку пишем сразу в блоковый батч: в ней внутренние узлы меркла и корень,
+    // а листья и так накоплены аксессорами в db_to_save_Z
+    auto new_root_hash=proceed_merkle_on_transaction_pool_hashers(root,db_to_save_Z);
+
+    if(new_root_hash!=b->new_root_hash1)
+    {
+        throw CommonError("apply_diffs: if(new_root_hash!=b->new_root_hash1)");
+    }
+    REF_getter<MsgData::ValidateBlockRSP> rq=new MsgData::ValidateBlockRSP;
+    rq->blockInfo=b;
+    rq->node_validator=this_node_name;
+    rq->round=round;
+    rq->subblock=subblock;
+    rq->slash=false;
+    rq->sig.sign(my_sk_bls, b->getHash().container);
+
+    pass_NodeMsgRSP(rq.get(),poppedFrontRoute(route));
+
+    // REF_getter<MsgData::>
+
+}
+
+
+void Node::Service::commitFinalBlock(const REF_getter<MsgData::BlockAcceptedREQ>& ba,
+                                     const std::vector<REF_getter<MsgData::attachment_data>>& atts
+                                     )
+{
+    MUTEX_INSPECTOR;
+    auto mf=getMetaFull();
+    auto info=ba->blockInfo;
+
+    if(this_node_name==mf->leader().name)
+    {
+        size_t sz=0;
+        for(auto& z:db_to_save_Z.cells)
+        {
+            sz+=z.second.size();
+        }
+        logNode("db_state->write_granules_batch %d granules, total size %d",(int)db_to_save_Z.cells.size(),(int)sz);
+    }
+
+    // Из аттачей берём только список tx (чистка пула и подписки клиентов).
+    // Диффы аттача — это листья без внутренних узлов меркла, для БД они не годятся:
+    // батч для записи целиком приходит из свёртки (proceed_merkle -> db_to_save_Z).
+    std::vector<THASH_id> tx_hashes;
+    for(auto& a: atts)
+    {
+        if(!a.valid())
+            continue;
+        for(auto& h: a->tx_hashes) tx_hashes.push_back(h);
+    }
+
+    db_to_save_Z.add("...last_block...",ba->getBuffer());
+
+    // Кеш консенсуса живёт ровно один блок: его дисковые записи (флаги, голоса)
+    // удаляем в том же батче, что состояние — атомарно.
+    for(auto& k: data_cache_disk_keys)
+        db_to_save_Z.erase(k);
+    data_cache_disk_keys.clear();
+
+    // stale: читаем старые гранулы ПЕРЕД записью → евент в GrainReader
+    std::vector<std::pair<std::string,std::string>> stale;
+    for (auto& z : db_to_save_Z.cells) {
+        std::string old_body;
+        if (db_state->getGranule(z.first, &old_body) == 0 && !old_body.empty() && old_body != z.second)
+            stale.push_back({blake2b_hash(old_body).container, old_body});
+    }
+
+    int64_t now = getNow().v;
+    for (auto& z : stale)
+        stale_cache[z.first] = { z.second, now };
+
+    db_state->write_granules_batch(db_to_save_Z);
+    if (!local_deletes.empty()) {
+        int skipped = 0;
+        for (auto& id : local_deletes) {
+            // Ячейку могли пересоздать в этом же блоке (удаление -> создание):
+            // если она есть в батче, удалять её из БД нельзя — иначе живая
+            // запись пропадёт и получим "hash not matched".
+            if (db_to_save_Z.cells.count(id)) { skipped++; continue; }
+            db_state->eraseGranule(id);
+        }
+        logNode("compact: physically deleted %d cells (skipped rewritten: %d)",
+                (int)local_deletes.size() - skipped, skipped);
+        local_deletes.clear();
+    }
+    db_to_save_Z.clear();
+
+    sendEvent(ServiceEnum::BlockStreamer, new bcEvent::StreamBlock(ba, atts, this));
+
+    prev_block=ba;
+    accepted_signed.clear();
+    l_blocks.clear();
+    block_meta_full.clear();
+    tx_sent.clear();   // sent живёт до конца блока
+
+    for (auto &z : tx_hashes)
+    {
+        MUTEX_INSPECTOR;
+        auto it = transaction_pool_of_leader.find(z);
+        if (it != transaction_pool_of_leader.end())
+        {
+            transaction_pool_of_leader.erase(it);
+            DBG(logNode("removed tx %s", base16::encode(z.container).c_str()));
+        }
+    }
+    {
+        contractHost->contract_cache.clear();
+        root=getRoot(db_state.get(),prev_block);
+    }
+
+    // лидер раунда — из заголовка блока (cli.node_leader больше не нужен)
+    // sendEvent(ServiceEnum::Timer,new timerEvent::StopAlarm(TIMER_BLOCK_EXPIRED,toRef(info->heart_beat->node_leader.container),this));
+}
+
+
+bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const NODE_id &src_node, const route_t &route)
+{
+    XTRY;
+    MUTEX_INSPECTOR;
+    if(sync_in_progress)
+    {
+        logNode("ValidateBlockRSP skipped: sync in progress");
+        return true;
+    }
+    logNode("ValidateBlockRSP: atthash %s from %s",r->blockInfo->att_data_hash.str().c_str(),src_node.container.c_str());
+    // без этого ниже разыменование пустых REF (в дебаге бросает, в релизе сегфолт)
+    if(!r->blockInfo.valid() || !r->blockInfo->heart_beat.valid())
+        throw CommonError("ValidateBlockRSP: no blockInfo/heart_beat @#447");
+
+    if (r->blockInfo->heart_beat->prev_root_hash_1 != prev_root_hash_Z())
+    {
+        logNode("ValidateBlockRSP: validated block prev_root_hash not matching with current prev_root_hash from %s", src_node.container.c_str());
+        return true;
+    }
+    auto &bt = l_blocks[prev_root_hash_Z()];
+    if(!bt.block_status.valid())
+        throw CommonError("if(!bt.block_status.valid())");
+
+    auto mf=getMetaFull();
+    // auto &n=mf
+    auto pk=mf->getBlsPk(r->node_validator);
+    if(!pk)
+    {
+        logNode("!pk @#$#*");
+        return true;
+    }
+    if(!r->verify(*pk))
+    {
+        logNode("if(!r->verify(*pk))");
+        return true;
+    }
+    {
+        auto rit=bt.block_status->rounds.find(r->round);
+        if(rit==bt.block_status->rounds.end())
+            throw CommonError("if(rit==bt.block_status->rounds.end())");
+
+        auto sit=rit->second->subblocks.find(r->subblock);
+        if(sit==rit->second->subblocks.end())
+            throw CommonError("if(sit==rit->second->subblocks.end())");
+
+        auto sb=sit->second;
+        // auto& round_ref=bt.block_status->rounds[r->round];
+        // if(!round_ref.valid()) round_ref=new MsgData::Round;
+
+        // auto sb=round_ref->getOrCreateSubblock(r->subblock);
+        // sb->add_accepted(r->blockInfo->getHash(),src_node,r->sig,mf.get());
+        // TODOZ(5): сделано — кворум считается до добавления. Если он набран,
+        // принимаются только подписи победившего хеша (добавление фильтрует).
+        // SB_result vr=verify_subblock_sigs(r->round, r->subblock, route, sb, bt.block_status->hb, mf, true);
+        // THASH_id winner = vr.has_committe_quorum ? vr.committe_quorum_hash : THASH_id();
+        // accept (состояние до слэша) или slash (после) — по флагу в самом голосе
+        if(r->slash)
+            sb->add_slashed(r,src_node);
+        else
+            sb->add_accepted(r,src_node,mf.get());
+        // att_data подписанта нужна для финализации (сброса диффов в базу)
+        // if(r->att_data.valid())
+        //     data_cache_add(r->att_data->getHash(),r->att_data.get());
+    }
+    XPASS;
     return true;
 }

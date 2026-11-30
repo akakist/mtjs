@@ -480,34 +480,32 @@ namespace bcEvent
     {
     public:
         static Base *construct(const route_t &r) { return new GetHashedDataREQ(r); }
-        GetHashedDataREQ(int64_t id, const std::vector<THASH_id>& h, const std::string& reply, const route_t& r)
-            : Base(bcEventEnum::GetHashedDataREQ, r), task_id(id), hashes(h), reply_to(reply) {}
+        GetHashedDataREQ(int64_t id, const THASH_id& h, const std::string& reply, const route_t& r)
+            : Base(bcEventEnum::GetHashedDataREQ, r), task_id(id), hash(h), reply_to(reply) {}
         GetHashedDataREQ(const route_t &r)
             : Base(bcEventEnum::GetHashedDataREQ, r) {}
         int64_t task_id=0;
-        std::vector<THASH_id> hashes;
+        THASH_id hash;
         std::string reply_to;   // куда отправить RSP ("ip:port")
-        void unpack(inBuffer &o) { o>>task_id>>hashes>>reply_to; }
-        void pack(outBuffer &o) const { o<<task_id<<hashes<<reply_to; }
+        void unpack(inBuffer &o) { o>>task_id>>hash>>reply_to; }
+        void pack(outBuffer &o) const { o<<task_id<<hash<<reply_to; }
     };
     class GetHashedDataRSP : public Event::Base
     {
     public:
         static Base *construct(const route_t &r) { return new GetHashedDataRSP(r); }
-        GetHashedDataRSP(int64_t id, const std::vector<THASH_id>& h,
-                         const std::vector<int>& st,
-                         const std::vector<REF_getter<MsgData::Base>>& d,
+        GetHashedDataRSP(int64_t id, const THASH_id& h,
+                         const REF_getter<MsgData::Base>& d,
                          const route_t& r)
-            : Base(bcEventEnum::GetHashedDataRSP, r), task_id(id), hashes(h),
-              statuses(st), data(d) {}
+            : Base(bcEventEnum::GetHashedDataRSP, r), task_id(id), hash(h),
+              data(d) {}
         GetHashedDataRSP(const route_t &r)
             : Base(bcEventEnum::GetHashedDataRSP, r) {}
         int64_t task_id=0;
-        std::vector<THASH_id> hashes;
-        std::vector<int> statuses;   // выровнено с hashes
-        std::vector<REF_getter<MsgData::Base>> data;  // только OK, по порядку
-        void unpack(inBuffer &o) { o>>task_id>>hashes>>statuses>>data; }
-        void pack(outBuffer &o) const { o<<task_id<<hashes<<statuses<<data; }
+        THASH_id hash;
+        REF_getter<MsgData::Base> data;  // только OK, по порядку
+        void unpack(inBuffer &o) { o>>task_id>>hash>>data; }
+        void pack(outBuffer &o) const { o<<task_id<<hash<<data; }
     };
 
     class AddTxREQ : public Event::Base

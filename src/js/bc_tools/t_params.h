@@ -12,8 +12,8 @@
 #include "md_BlockStatusREQ.h"
 struct b_params
 {
-    b_params(IDatabase* _db): att_data(new MsgData::attachment_data()),db(_db) {}
-    IDatabase* db;
+    b_params(): att_data(new MsgData::attachment_data()) {}
+    // IDatabase* db;
     REF_getter<MsgData::BlockStatusREQ> blockStatusREQ;
     // REF_getter<MsgData::ValidateBlockREQ> validateBlockREQ;
     REF_getter<MsgData::attachment_data> att_data;
