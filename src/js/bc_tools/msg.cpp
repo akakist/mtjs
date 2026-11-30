@@ -21,8 +21,6 @@ const char *msgName(int id)
         return "BlockInfo";
     case msgid::BlockAcceptedREQ:
         return "BlockAcceptedREQ";
-    case msgid::BlockAccepted2REQ:
-        return "BlockAccepted2REQ";
     case msgid::GetTxREQ:
         return "GetTxREQ";
     case msgid::GetTxRSP:

@@ -16,7 +16,6 @@
 #include "md/md_LcEnvelopeREQ.h"
 #include "md/md_BlockDiffValidateREQ.h"
 #include "md/md_BlockDiffValidateRSP.h"
-#include "md/md_BlockAccepted2REQ.h"
 #include "md/md_BlockDBStore.h"
 
 
@@ -54,7 +53,6 @@ MsgFactory::MsgFactory()
     registerMsg(msgid::ValidateBlockREQ, MsgData::ValidateBlockREQ::construct);
     registerMsg(msgid::ValidateBlockRSP, MsgData::ValidateBlockRSP::construct);
     registerMsg(msgid::BlockAcceptedREQ, MsgData::BlockAcceptedREQ::construct);
-    registerMsg(msgid::BlockAccepted2REQ, MsgData::BlockAccepted2REQ::construct);
     registerMsg(msgid::ConfirmLeaderREQ, MsgData::ConfirmLeaderREQ::construct);
     registerMsg(msgid::ConfirmLeaderRSP, MsgData::ConfirmLeaderRSP::construct);
     registerMsg(msgid::TX, MsgData::TX::construct);

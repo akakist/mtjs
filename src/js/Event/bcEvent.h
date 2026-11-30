@@ -9,7 +9,7 @@
 #include "msg.h"
 #include "md/md_TX.h"
 #include "md/md_BlockDBStore.h"
-#include "md/md_BlockAccepted2REQ.h"
+
 #include "md/md_attachment_data.h"
 #include "db_to_save.h"
 #include "IDatabase.h"
@@ -237,18 +237,18 @@ namespace bcEvent
         {
             return new ClientTxSubscribeRSP(r);
         }
-        REF_getter<MsgData::BlockAccepted2REQ> blockAccepted2REQ;
+        REF_getter<MsgData::BlockAcceptedREQ> block;
         std::vector<THASH_id> tx_hashes;
         std::map<std::string,std::string> diffs;
         REF_getter<MsgData::attachment_data> att_data;
         
 
-        ClientTxSubscribeRSP(const REF_getter<MsgData::BlockAccepted2REQ> &_bs, const std::vector<THASH_id> &_tx_hashes,
+        ClientTxSubscribeRSP(const REF_getter<MsgData::BlockAcceptedREQ> &_bs, const std::vector<THASH_id> &_tx_hashes,
             const std::map<std::string,std::string> &_diffs, const REF_getter<MsgData::attachment_data> _att,
 
             const route_t &r)
             : Base(bcEventEnum::ClientTxSubscribeRSP, r),
-              blockAccepted2REQ(_bs),
+              block(_bs),
               tx_hashes(_tx_hashes),
               diffs(_diffs),
               att_data(_att)
@@ -260,13 +260,13 @@ namespace bcEvent
         void unpack(inBuffer &o)
         {
 
-            o >> blockAccepted2REQ;
+            o >> block;
             o >> tx_hashes >> diffs >> att_data;
         }
         void pack(outBuffer &o) const
         {
 
-            o << blockAccepted2REQ;
+            o << block;
             o << tx_hashes << diffs << att_data;
         }
     };
@@ -434,18 +434,16 @@ namespace bcEvent
         {
             return NULL;
         }
-        StreamBlock(const REF_getter<MsgData::BlockAccepted2REQ> &_bs, const std::vector<THASH_id>& _tx_hashes,
-            const std::map<std::string,std::string>& _diffs,
-            const REF_getter<MsgData::attachment_data> _att,
+        StreamBlock(const REF_getter<MsgData::BlockAcceptedREQ> &_bs,
+            const std::vector<REF_getter<MsgData::attachment_data>>& _atts,
              const route_t &r)
-            : NoPacked(bcEventEnum::StreamBlock, r), blockAccepted2REQ(_bs),
-            tx_hashes(_tx_hashes),diffs(_diffs),att_data(_att) {}
+            : NoPacked(bcEventEnum::StreamBlock, r), block(_bs),
+            atts(_atts) {}
 
-        // const std::string payload;
-        REF_getter<MsgData::BlockAccepted2REQ> blockAccepted2REQ;
-        std::vector<THASH_id> tx_hashes;
-        std::map<std::string,std::string> diffs;
-        REF_getter<MsgData::attachment_data> att_data;
+        REF_getter<MsgData::BlockAcceptedREQ> block;
+        /// Аттачи блока в порядке стадий (subblock, accept -> slash).
+        /// Каждый самодостаточен: tx_hashes и диффы клиент берёт из них.
+        std::vector<REF_getter<MsgData::attachment_data>> atts;
     };
     // прямой push tx на лидера (пересылка по сети, PACKED)
     // Запрос предыдущего блока по хешу: нужен, чтобы отставшая нода
@@ -466,10 +464,10 @@ namespace bcEvent
     {
     public:
         static Base *construct(const route_t &r) { return new GetPrevBlockRSP(r); }
-        GetPrevBlockRSP(const REF_getter<MsgData::BlockAccepted2REQ> &_block, const route_t &r)
+        GetPrevBlockRSP(const REF_getter<MsgData::BlockAcceptedREQ> &_block, const route_t &r)
             : Base(bcEventEnum::GetPrevBlockRSP, r), block(_block) {}
         /// @brief  заменить как договаривались
-        REF_getter<MsgData::BlockAccepted2REQ> block;
+        REF_getter<MsgData::BlockAcceptedREQ> block;
         GetPrevBlockRSP(const route_t &r)
             : Base(bcEventEnum::GetPrevBlockRSP, r) {}
         void unpack(inBuffer &o) { o>>block; }
@@ -676,7 +674,7 @@ namespace bcEvent
         int64_t cnt;
         std::vector<std::pair<std::string,std::string>> v;
         bool done;
-        /// сериализованный MsgData::BlockAccepted2REQ — только при done=true.
+        /// сериализованный MsgData::BlockAcceptedREQ — только при done=true.
         /// Без него клиент не может обновить prev_block/epoch, а значит и current_leader().
         std::string prev_block;
 

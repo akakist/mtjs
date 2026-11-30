@@ -83,6 +83,8 @@ bool Node::Service::BlockDiffValidateREQ(const MsgData::BlockDiffValidateREQ* r,
 {
     MUTEX_INSPECTOR;
 
+    if(!r->att_data.valid())
+        throw CommonError("BlockDiffValidateREQ: no att_data @#448");
     data_cache_add(r->att_data->getHash(),r->att_data.get());
 
     return true;
@@ -101,13 +103,13 @@ static void dump_mem(const char* label, JSIRuntime* rt) {
     printf("  array_count      = %lld\n", (long long)s.array_count);
     printf("  shape_count      = %lld\n", (long long)s.shape_count);
 }
-void Node::Service::commitFinalBlock(const REF_getter<MsgData::BlockAcceptedREQ>& ba2,
+void Node::Service::commitFinalBlock(const REF_getter<MsgData::BlockAcceptedREQ>& ba,
                                      const std::vector<REF_getter<MsgData::attachment_data>>& atts
                                      )
 {
     MUTEX_INSPECTOR;
     auto mf=getMetaFull();
-    auto info=ba2->blockInfo;
+    auto info=ba->blockInfo;
 
     if(this_node_name==mf->leader().name)
     {
@@ -119,7 +121,24 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::BlockAcceptedREQ>
         logNode("db_state->write_granules_batch %d granules, total size %d",(int)db_to_save_Z.cells.size(),(int)sz);
     }
 
-    db_to_save_Z.add("...last_block...",ba2->getBuffer());
+    // Из аттачей берём только список tx (чистка пула и подписки клиентов).
+    // Диффы аттача — это листья без внутренних узлов меркла, для БД они не годятся:
+    // батч для записи целиком приходит из свёртки (proceed_merkle -> db_to_save_Z).
+    std::vector<THASH_id> tx_hashes;
+    for(auto& a: atts)
+    {
+        if(!a.valid())
+            continue;
+        for(auto& h: a->tx_hashes) tx_hashes.push_back(h);
+    }
+
+    db_to_save_Z.add("...last_block...",ba->getBuffer());
+
+    // Кеш консенсуса живёт ровно один блок: его дисковые записи (флаги, голоса)
+    // удаляем в том же батче, что состояние — атомарно.
+    for(auto& k: data_cache_disk_keys)
+        db_to_save_Z.erase(k);
+    data_cache_disk_keys.clear();
 
     // stale: читаем старые гранулы ПЕРЕД записью → евент в GrainReader
     std::vector<std::pair<std::string,std::string>> stale;
@@ -149,9 +168,9 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::BlockAcceptedREQ>
     }
     db_to_save_Z.clear();
 
-    sendEvent(ServiceEnum::BlockStreamer, new bcEvent::StreamBlock(ba2, tx_hashes, diffs, att, this));
+    sendEvent(ServiceEnum::BlockStreamer, new bcEvent::StreamBlock(ba, atts, this));
 
-    prev_block=ba2;
+    prev_block=ba;
     accepted_signed.clear();
     l_blocks.clear();
     block_meta_full.clear();
@@ -189,7 +208,9 @@ bool Node::Service::BlockDBStore(const MsgData::BlockDBStore* r, const NODE_id &
     // BA2 может собрать любой, у кого есть 2/3 (спека: финал = 2/3 подписей).
     // Подлинность проверяется ниже: agg_sig комитета за blockInfo, agg_diff_sig
     // за hash BlockAcceptedREQ и стейк-кворумы.
-    const auto& info = r->blockAccepted2REQ->blockAcceptedREQ->blockInfo;
+    if(!r->block.valid() || !r->block->blockInfo.valid() || !r->block->blockInfo->heart_beat.valid())
+        throw CommonError("BlockDBStore: no block/blockInfo/heart_beat @#449");
+    const auto& info = r->block->blockInfo;
     if (info->heart_beat->prev_root_hash_1 != prev_root_hash_Z())
     {
         logNode("BlockDBStore: stale base remote %s local %s — ignore",
@@ -197,7 +218,7 @@ bool Node::Service::BlockDBStore(const MsgData::BlockDBStore* r, const NODE_id &
                 prev_root_hash_Z().str().c_str());
         return true;
     }
-    if (prev_block.valid() && prev_block->blockAcceptedREQ->blockInfo->new_root_hash1 == info->new_root_hash1)
+    if (prev_block.valid() && prev_block->blockInfo->new_root_hash1 == info->new_root_hash1)
     {
         logNode("BlockDBStore: block %s уже применён — ignore", info->new_root_hash1.str().c_str());
         return true;
@@ -215,7 +236,7 @@ bool Node::Service::BlockDBStore(const MsgData::BlockDBStore* r, const NODE_id &
 
     i128 stake_val=i128(0);
     std::vector<blst_cpp::PublicKey> agg_pk_v;
-    for (auto &z : r->blockAccepted2REQ->blockAcceptedREQ->node_validators)
+    for (auto &z : r->block->node_validators)
     {
         XTRY;
         auto n=cells::getNodeNoCreateConst(root.get(),db_state.get(),z);
@@ -236,7 +257,7 @@ bool Node::Service::BlockDBStore(const MsgData::BlockDBStore* r, const NODE_id &
     {
         MUTEX_INSPECTOR;
         XTRY;
-        if (!r->blockAccepted2REQ->blockAcceptedREQ->agg_sig.verify(agg_pk_v, r->blockAccepted2REQ->blockAcceptedREQ->blockInfo->getHash().container))
+        if (!r->block->agg_sig.verify(agg_pk_v, r->block->blockInfo->getHash().container))
         {
             logNode("block aggsig not matched");
             return true;
@@ -270,7 +291,7 @@ bool Node::Service::BlockDBStore(const MsgData::BlockDBStore* r, const NODE_id &
         data_cache.erase(ah);
         // data_cache_created.erase(ah);
         std::vector<std::string> srcs;
-        for (auto& z : r->blockAccepted2REQ->node_diff_validators)
+        for (auto& z : r->block->node_validators)
         {
             if (z == this_node_name) continue;
             auto n = cells::getNodeNoCreateConst(root.get(), db_state.get(), z);
@@ -285,7 +306,8 @@ bool Node::Service::BlockDBStore(const MsgData::BlockDBStore* r, const NODE_id &
         }
     }
 
-    commitFinalBlock(r->blockAccepted2REQ, r->tx_hashes, r->diffs, r->att_data);
+    commitFinalBlock(r->block,
+                     std::vector<REF_getter<MsgData::attachment_data>>{ r->att_data });
 
 
     // лидер раунда — из заголовка блока (cli.node_leader больше не нужен)
@@ -439,6 +461,9 @@ void Node::Service::process_offer(const THASH_id & offer, const REF_getter<MsgDa
         rsp->node_validator = this_node_name;
         rsp->round = round;
         rsp->subblock = subblock;
+        // один голос на (позиция, стадия): после рестарта второй подписи быть не должно
+        if(!vote_once(vote_key(round,subblock,"accept"),blockInfo))
+            return;
         rsp->sign(my_sk_bls);
         logNode("ValidateBlockRSP: подписан epoch=%lld root=%s",
                 (long long)t.blockStatusREQ->hb->new_epoch, new_root_hash.str().c_str());

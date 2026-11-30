@@ -557,13 +557,13 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
         switch (msg->type)
         {
         case msgid::BlockStatusREQ:
-            return BlockStatusREQ(static_cast<const MsgData::BlockStatusREQ *>(msg.get()), m->node_signer, m->route);
+            return BlockStatusREQ(static_cast<const MsgData::BlockStatusREQ *>(msg.get()), m->node_signer, m->route, m);
         case msgid::ValidateBlockREQ:
             // last_activity_time=iUtils->getNow().v;
             return ValidateBlockREQ(static_cast<const MsgData::ValidateBlockREQ *>(msg.get()), m->node_signer, m->route);
         case msgid::UnlockRoundREQ:
             return UnlockRoundREQ(static_cast<const MsgData::UnlockRoundREQ *>(msg.get()), m->node_signer, m->route);
-        case msgid::BlockAccepted2REQ:
+        case msgid::BlockAcceptedREQ:
             // last_activity_time=iUtils->getNow().v;
             return BlockDBStore(static_cast<const MsgData::BlockDBStore *>(msg.get()), m->node_signer, m->route);
         case msgid::BlockDiffValidateREQ:
@@ -582,7 +582,7 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
         {
         case msgid::GetTxREQ:
         case msgid::ValidateBlockREQ:
-        case msgid::BlockAccepted2REQ:
+        case msgid::BlockAcceptedREQ:
         case msgid::ConfirmLeaderREQ:
         case msgid::BlockDBStore:
 
@@ -893,8 +893,8 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
         // «пропустившими». Правильный вход — node_diff_validators (все, кто
         // ответил на BlockDiffValidateREQ).
         if (prev_block.valid()) {
-            std::set<NODE_id> alive_set(prev_block->node_diff_validators.begin(),
-                                        prev_block->node_diff_validators.end());
+            std::set<NODE_id> alive_set(prev_block->node_validators.begin(),
+                                        prev_block->node_validators.end());
             mark_activity(alive_set, NULL, b.blockStatusREQ->hb->block_timestamp);
         }
     }
@@ -912,7 +912,7 @@ void Node::Service::calc_fee_rewards_nodes(b_params &b, const REF_getter<MsgData
     std::set<NODE_id> ns;
     if(local_prev_block.valid())
     {
-        for(auto& z:local_prev_block->blockAcceptedREQ->node_validators)
+        for(auto& z:local_prev_block->node_validators)
         {
             ns.insert(z);
             auto n=cells::getNodeNoCreateConst(root.get(), db_state.get(),z);
@@ -921,7 +921,7 @@ void Node::Service::calc_fee_rewards_nodes(b_params &b, const REF_getter<MsgData
 
             total_staked+=n->get_full_stake();
         }
-        for(auto& z:local_prev_block->blockAcceptedREQ->node_validators)
+        for(auto& z:local_prev_block->node_validators)
         {
             auto n=cells::getNodeNoCreateConst(root.get(), db_state.get(),z);
             if(!n.valid())
@@ -952,7 +952,7 @@ void Node::Service::calc_fee_rewards_nodes(b_params &b, const REF_getter<MsgData
 #include <stdlib.h>
 // TODOU: сделано — isNodeGreater не используется, удалён.
 // (сравнение по позиции в дереве делает mark_activity/filter через position_of_node)
-bool Node::Service::verify_block_all(const REF_getter<MsgData::BlockAccepted2REQ> &lc)
+bool Node::Service::verify_block_all(const REF_getter<MsgData::BlockAcceptedREQ> &lc)
 {
     /// Проверка prev_block: кворум >67% по node_diff_validators + агрегат над hash(BlockInfo).
     /// BlockInfo содержит att_data_hash и new_root_hash1 — проверяются и хеш аттача, и корень.
@@ -963,7 +963,7 @@ bool Node::Service::verify_block_all(const REF_getter<MsgData::BlockAccepted2REQ
         std::vector<blst_cpp::PublicKey> agg_pk;
 
         i128 stake=i128(0);
-        for (auto &z : lc->node_diff_validators)
+        for (auto &z : lc->node_validators)
         {
             auto n = cells::getNodeNoCreateConst(root.get(), db_state.get(),z);
             if(!n.valid())
@@ -987,7 +987,7 @@ bool Node::Service::verify_block_all(const REF_getter<MsgData::BlockAccepted2REQ
             logNode("verify lc quorum failed %lld %lld",stake,full_stake);
             return false;
         }
-        if (!lc->agg_diff_sig.verify(agg_pk, lc->blockAcceptedREQ->blockInfo->getHash().container))
+        if (!lc->agg_sig.verify(agg_pk, lc->blockInfo->getHash().container))
         {
             logNode("verify lc - sign invalid");
             return false;
@@ -1004,9 +1004,9 @@ bool Node::Service::GetPrevBlockREQ(const bcEvent::GetPrevBlockREQ *e)
 {
     MUTEX_INSPECTOR;
     logNode("GetPrevBlockREQ: asked hash=%s", e->hash.str().c_str());
-    REF_getter<MsgData::BlockAccepted2REQ> blk;
+    REF_getter<MsgData::BlockAcceptedREQ> blk;
     if (prev_block.valid() &&
-        prev_block->blockAcceptedREQ->blockInfo->new_root_hash1 == e->hash)
+        prev_block->blockInfo->new_root_hash1 == e->hash)
         blk = prev_block;
     logNode("GetPrevBlockREQ: reply=%s local_prev=%s",
             blk.valid() ? "block" : "EMPTY",
@@ -1023,7 +1023,9 @@ bool Node::Service::GetPrevBlockRSP(const bcEvent::GetPrevBlockRSP *e)
         logNode("GetPrevBlockRSP: EMPTY (unknown prev)");
         return true;
     }
-    auto info = e->block->blockAcceptedREQ->blockInfo;
+    if(!e->block->blockInfo.valid() || !e->block->blockInfo->heart_beat.valid())
+        throw CommonError("GetPrevBlockRSP: no blockInfo/heart_beat @#450");
+    auto info = e->block->blockInfo;
     auto hb = info->heart_beat;
     logNode("GetPrevBlockRSP: block epoch=%lld prev=%s new=%s; local epoch=%lld prev=%s",
             (long long)hb->new_epoch, hb->prev_root_hash_1.str().c_str(),
@@ -1037,7 +1039,7 @@ bool Node::Service::GetPrevBlockRSP(const bcEvent::GetPrevBlockRSP *e)
     if (sync_in_progress)
         return true;
     const int64_t since = (prev_block.valid() && !sync_full)
-        ? prev_block->blockAcceptedREQ->blockInfo->heart_beat->block_timestamp.v : 0;
+        ? prev_block->blockInfo->heart_beat->block_timestamp.v : 0;
     if (sync_full) sync_fresh_root = true;
     {
         auto st = cells::getStateNoCreateConst(root.get(), db_state.get());
@@ -1064,20 +1066,58 @@ std::string Node::Service::self_ip()
     return std::string();
 }
 
-void Node::Service::data_cache_add(const THASH_id &h, const REF_getter<MsgData::Base> &p)
+REF_getter<MsgData::attachment_data> Node::Service::att_from_cache(const THASH_id& h)
 {
-    if (!p.valid()) return;
+    auto d=data_cache_get(h);
+    auto* a=dynamic_cast<MsgData::attachment_data*>(d.get());
+    if(!a)
+        throw CommonError("att_from_cache: attachment_data %s not in cache @#451", h.str().c_str());
+    return a;
+}
+
+/// Префикс дисковых записей кеша. Ключи ячеек состояния — ровно 32 байта,
+/// так что 11-байтовый префикс не пересекается с ними и с "...last_block...".
+static const char* CACHE_PREFIX = "___cache___";
+
+void Node::Service::data_cache_add(const THASH_id &h, const REF_getter<MsgData::Base> &p, bool disk)
+{
+    // null в кеш класть нельзя: ключ не появится, а data_cache_get вернёт «нет ключа»,
+    // и флаг будет молча не выставлен. Флаги — только MsgData::Integer(1).
+    if (!p.valid())
+        throw CommonError("data_cache_add: null payload for %s @#455", h.str().c_str());
     data_cache[h] = {getNow().v, p};
+    if(disk)
+    {
+        // пишем сразу: смысл записи — пережить падение внутри блока
+        const std::string k=std::string(CACHE_PREFIX)+h.container;
+        _db_to_save b;
+        b.add(k,p->getBuffer());
+        db_state->write_granules_batch(b);
+        data_cache_disk_keys.insert(k);
+    }
     // data_cache_created[h] = getNow().v;
     if (getenv("MTJS_DATA_TRACE"))
         logNode("[data] cached %s type=%s", h.str().c_str(), msgName(p->type));
 }
 
-REF_getter<MsgData::Base> Node::Service::data_cache_get(const THASH_id &h)
+REF_getter<MsgData::Base> Node::Service::data_cache_get(const THASH_id &h, bool disk)
 {
     auto it = data_cache.find(h);
-    if (it == data_cache.end()) return nullptr;
-    return it->second.second;
+    if (it != data_cache.end()) return it->second.second;
+
+    if(!disk) return nullptr;
+    // fallback: запись пережила рестарт внутри блока
+    const std::string k=std::string(CACHE_PREFIX)+h.container;
+    std::string buf;
+    if(db_state->getGranule(k,&buf)!=0 || buf.empty()) return nullptr;
+    inBuffer in(buf);
+    auto id=in.get_PN();
+    REF_getter<MsgData::Base> p=msgFactory.create(id);
+    p->unpack(in);
+    data_cache[h]={getNow().v,p};
+    if (getenv("MTJS_DATA_TRACE"))
+        logNode("[data] loaded from disk %s type=%s", h.str().c_str(), msgName(p->type));
+    return p;
 }
 
 
@@ -1098,6 +1138,16 @@ void Node::Service::async_dl(const std::vector<THASH_id> &hashes,
         if (done) done(true);
         return;
     }
+
+    // Дедуп: задача на этот хеш уже в полёте — её колбэк разбудит обработку.
+    // Без этого каждый рефреш статуса (0.5с) порождал бы новую загрузку.
+    for (auto& z : dl_tasks)
+        for (auto& nh : need)
+            if (z.second.need.count(nh))
+            {
+                logNode("[dl] уже в полёте task=%lld, пропускаю", (long long)z.second.id);
+                return;
+            }
 
     dl_task t;
     t.id = ++dl_task_seq;
@@ -1229,6 +1279,8 @@ void Node::Service::finalize_round(int round, const route_t& route,
     auto rit=bt.block_status->rounds.find(round);
     if(rit==bt.block_status->rounds.end())
         throw CommonError("finalize_round: round=%d not found", round);
+    if(!cert.valid() || !cert->blockInfo.valid())
+        throw CommonError("finalize_round: no cert/blockInfo (round=%d) @#454", round);
     auto& rd=rit->second;
     if(rd->subblocks.empty())
         throw CommonError("finalize_round: round=%d без субблоков", round);
@@ -1313,29 +1365,7 @@ void Node::Service::finalize_round(int round, const route_t& route,
     }
 
 
-    REF_getter<MsgData::BlockAcceptedREQ> cert
-    for(auto& z:rd->subblocks)
-    {
-
-    }
-    // BA2: серт комитета за BlockInfo + серт сети за корень результата (последний субблок)
-    // REF_getter<MsgData::BlockAccepted2REQ> ba2=new MsgData::BlockAccepted2REQ;
-    // ba2->blockAcceptedREQ=last_acc;
-    // ba2->node_diff_validators=last_diff_validators;
-    // ba2->agg_diff_sig=last_agg_diff;
-
-    // REF_getter<MsgData::attachment_data> att=nullptr;
-    // {
-    //     auto d=data_cache_get(certlast_info->att_data_hash);
-    //     att=dynamic_cast<MsgData::attachment_data*>(d.get());
-    // }
-
-    // logNode("finalize_round: round=%d субблоков=%zu — сбрасываю диффы в базу, block=%s epoch=%lld",
-    //         round,rd->subblocks.size(),last_info->new_root_hash1.str().c_str(),
-    //         (long long)last_info->heart_beat->new_epoch);
-    commitFinalBlock(ba2,
-                     atts,
-                     att);
+    commitFinalBlock(cert, atts);
 }
 
 
@@ -1784,7 +1814,7 @@ REF_getter<BlockMetaFull> Node::Service::getMetaFull(const THASH_id &meta_root_h
     int round=0;
     if(prev_block.valid())
     {
-        round=(iUtils->getNow() - prev_block->blockAcceptedREQ->blockInfo->heart_beat->block_timestamp).v / ROUND_DURATION;
+        round=(iUtils->getNow() - prev_block->blockInfo->heart_beat->block_timestamp).v / ROUND_DURATION;
     }
 
     // int round=hb->round;
@@ -1805,7 +1835,7 @@ REF_getter<BlockMetaFull> Node::Service::getMetaFull(const THASH_id &meta_root_h
     block_meta_full[b][round]=m;
     m->round=round;
     m->round_start = prev_block.valid()
-        ? TIME_mks{prev_block->blockAcceptedREQ->blockInfo->heart_beat->block_timestamp.v + (int64_t)round * ROUND_DURATION}
+        ? TIME_mks{prev_block->blockInfo->heart_beat->block_timestamp.v + (int64_t)round * ROUND_DURATION}
         : iUtils->getNow();
     // auto an=cells::getAllNodes(root.get(),db_state.get());
     auto aan=cells::getNodeListNoCreateConst(root.get(),db_state.get());
@@ -1836,7 +1866,7 @@ REF_getter<BlockMetaFull> Node::Service::getMetaFull(const THASH_id &meta_root_h
     // иначе сравниваем отставание с TTL (детерминированно по block_timestamp прошлого блока).
     const TTL_mks NODE_TTL = TTL_mks{60 * 1000000};   // 60с
     TIME_mks now_ts = prev_block.valid()
-        ? prev_block->blockAcceptedREQ->blockInfo->heart_beat->block_timestamp : TIME_mks{};
+        ? prev_block->blockInfo->heart_beat->block_timestamp : TIME_mks{};
     auto node_active = [&](const bc_node* n) -> bool {
         if (n->last_update.v == 0) return true;
         return (now_ts - n->last_update) <= NODE_TTL;
@@ -1866,7 +1896,7 @@ REF_getter<BlockMetaFull> Node::Service::getMetaFull(const THASH_id &meta_root_h
         std::string seed=x.first.container;
         if(prev_block.valid())
         {
-            seed+=prev_block->blockAcceptedREQ->blockInfo->heart_beat->prev_root_hash_1.container;
+            seed+=prev_block->blockInfo->heart_beat->prev_root_hash_1.container;
         }
         // else logNode("!if(prev_block.valid())");
         // seed+=std::to_string(round);
