@@ -202,10 +202,10 @@ bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
         // ── prev_block ────────────────────────────────────────────────────────
         // Без него prev_root_hash_Z()/epoch_current()/current_leader() остаются
         // от старого блока: нода не узнаёт нового лидера и снова просит синк.
-        REF_getter<MsgData::BlockAccepted2REQ> new_pb=nullptr;
+        REF_getter<MsgData::BlockAcceptedREQ> new_pb=nullptr;
         if(m->prev_block.size())
         {
-            new_pb=new MsgData::BlockAccepted2REQ;
+            new_pb=new MsgData::BlockAcceptedREQ;
             inBuffer in(m->prev_block);
             new_pb->unpack2(in);
             if(!verify_block_all(new_pb))
@@ -213,10 +213,10 @@ bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
                 logNode("sync: prev_block verify failed");
                 return true;   // синк не завершаем
             }
-            if(new_pb->blockAcceptedREQ->blockInfo->new_root_hash1!=m->root_hash)
+            if(new_pb->blockInfo->new_root_hash1!=m->root_hash)
             {
                 logNode("sync: prev_block root %s != rsp root %s",
-                        new_pb->blockAcceptedREQ->blockInfo->new_root_hash1.str().c_str(),
+                        new_pb->blockInfo->new_root_hash1.str().c_str(),
                         m->root_hash.str().c_str());
                 return true;
             }
@@ -241,7 +241,7 @@ bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
             l_blocks.clear();
             block_meta_full.clear();
             logNode("sync: done epoch=%lld root=%s",
-                    (long long)prev_block->blockAcceptedREQ->blockInfo->heart_beat->new_epoch,
+                    (long long)prev_block->blockInfo->heart_beat->new_epoch,
                     prev_root_hash_Z().str().c_str());
         }
         else

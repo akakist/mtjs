@@ -1,7 +1,7 @@
 #include "mtjs_block.h"
 extern JSValue mtjs_granule_unpack(JSContext* ctx, const std::string& container);
 #include "bcEvent.h"
-#include "md/md_BlockAccepted2REQ.h"
+
 #include "md/md_attachment_data.h"
 #include "THASH_id.h"
 #include "base16.h"
@@ -14,7 +14,7 @@ extern JSValue mtjs_granule_unpack(JSContext* ctx, const std::string& container)
 JSClassID js_block_class_id = 0;
 
 struct JS_Block {
-    REF_getter<MsgData::BlockAccepted2REQ> ba2;
+    REF_getter<MsgData::BlockAcceptedREQ> ba2;
     REF_getter<MsgData::attachment_data>   att;
     std::vector<THASH_id>                  tx_hashes;
     bool                                   finalized = false;
@@ -72,9 +72,9 @@ static JSValue js_block_get_block_hash(JSContext* ctx, JSValueConst this_val)
 {
     JS_Block* b = static_cast<JS_Block*>(JS_GetOpaque2(ctx, this_val, js_block_class_id));
     if (!b) return JS_EXCEPTION;
-    if (!b->ba2.valid() || !b->ba2->blockAcceptedREQ.valid())
+    if (!b->ba2.valid())
         return JS_NewString(ctx, "");
-    auto hex = base16::encode(b->ba2->blockAcceptedREQ->blockInfo->new_root_hash1.container);
+    auto hex = base16::encode(b->ba2->blockInfo->new_root_hash1.container);
     return JS_NewStringLen(ctx, hex.data(), hex.size());
 }
 
@@ -82,9 +82,9 @@ static JSValue js_block_get_block_timestamp(JSContext* ctx, JSValueConst this_va
 {
     JS_Block* b = static_cast<JS_Block*>(JS_GetOpaque2(ctx, this_val, js_block_class_id));
     if (!b) return JS_EXCEPTION;
-    if (!b->ba2.valid() || !b->ba2->blockAcceptedREQ.valid())
+    if (!b->ba2.valid())
         return JS_NewInt64(ctx, 0);
-    return JS_NewInt64(ctx, b->ba2->blockAcceptedREQ->blockInfo->heart_beat->block_timestamp.v);
+    return JS_NewInt64(ctx, b->ba2->blockInfo->heart_beat->block_timestamp.v);
 }
 
 static const EmitNode* find_tx_node(JS_Block* b, const std::string& tx_hex)
@@ -215,7 +215,7 @@ void register_block_class(JSContext* ctx)
 }
 
 JSValue js_block_new(JSContext* ctx,
-                     const REF_getter<MsgData::BlockAccepted2REQ>& ba2,
+                     const REF_getter<MsgData::BlockAcceptedREQ>& ba2,
                      const REF_getter<MsgData::attachment_data>& att,
                      const std::vector<THASH_id>& tx_hashes,
                      bool finalized)

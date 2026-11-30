@@ -198,19 +198,25 @@ bool BlockStreamer::Service::ClientTxUnsubscribeREQ(const bcEvent::ClientTxUnsub
 bool BlockStreamer::Service::StreamBlock(const bcEvent::StreamBlock *e)
 {
    // 1) «все блоки»
-    for (auto &sub : allBlocksSubscriptions) {
-        passEvent(new bcEvent::ClientTxSubscribeRSP(e->blockAccepted2REQ, e->tx_hashes,
-            e->diffs, e->att_data, poppedFrontRoute(sub->backRoute)));
-    }
-    // 2) «одна TX» — по бинарному tx_hash.container
-    for (auto &h : e->tx_hashes) {
-        auto it = txWaitSubscriptions.find(h);
-        if (it == txWaitSubscriptions.end()) continue;
-        for (auto &sub : it->second) {
-            passEvent(new bcEvent::ClientTxSubscribeRSP(e->blockAccepted2REQ, e->tx_hashes,
-                e->diffs, e->att_data, poppedFrontRoute(sub->backRoute)));
+    // по одному сообщению на аттач: аттачи самодостаточны и не связаны между собой
+    for (auto &att : e->atts)
+    {
+        if(!att.valid())
+            continue;
+        for (auto &sub : allBlocksSubscriptions) {
+            passEvent(new bcEvent::ClientTxSubscribeRSP(e->block, att->tx_hashes,
+                att->diffs, att, poppedFrontRoute(sub->backRoute)));
         }
-        txWaitSubscriptions.erase(it);
+        // 2) «одна TX» — по бинарному tx_hash.container
+        for (auto &h : att->tx_hashes) {
+            auto it = txWaitSubscriptions.find(h);
+            if (it == txWaitSubscriptions.end()) continue;
+            for (auto &sub : it->second) {
+                passEvent(new bcEvent::ClientTxSubscribeRSP(e->block, att->tx_hashes,
+                    att->diffs, att, poppedFrontRoute(sub->backRoute)));
+            }
+            txWaitSubscriptions.erase(it);
+        }
     }
     return true;
 }

@@ -22,7 +22,7 @@
 
 #include "md/md_HeartBeatRSP.h"
 #include "md/md_BlockAcceptedREQ.h"
-#include "md/md_BlockAccepted2REQ.h"
+
 #include "md/md_ValidateBlockRSP.h"
 #include "md/md_ValidateBlockREQ.h"
 #include "md/md_GetTxREQ.h"
@@ -78,6 +78,14 @@ namespace Node
 {
     enum Mode { Full = 0, Lite = 1 };
 
+    /// Результат subblock_process: три исхода, чтобы вызывающий не догадывался.
+    enum subblock_rc
+    {
+        SUB_WAIT  = 0,   // субблок не устоялся — ждём следующий статус
+        SUB_NEXT  = 1,   // устоялся, можно идти к следующему субблоку
+        SUB_FINAL = 2,   // цепочка закрыта (last) и консенсус есть — финалим
+    };
+
     enum timers
     {
         TIMER_PERIODIC_CLOCK = 0 ,
@@ -131,7 +139,10 @@ namespace Node
         bool GetPrevBlockREQ(const bcEvent::GetPrevBlockREQ* e);
         bool on_GetHashedDataREQ(const bcEvent::GetHashedDataREQ* e);
         bool on_GetHashedDataRSP(const bcEvent::GetHashedDataRSP* e);
-        bool BlockStatusREQ(const MsgData::BlockStatusREQ* e, const NODE_id& src_node, const route_t& route);
+        // env — конверт NodeMsgREQ со стек-кадром вызывающего: нужен для улики
+        // (подпись лидера над payload), голый указатель, живёт весь вызов
+        bool BlockStatusREQ(const MsgData::BlockStatusREQ* e, const NODE_id& src_node,
+                            const route_t& route, const bcEvent::NodeMsgREQ* env);
         bool GetPrevBlockRSP(const bcEvent::GetPrevBlockRSP* e);
 
 
@@ -181,6 +192,13 @@ namespace Node
 
             // REF_getter<MsgData::ValidateBlockREQ> offer=nullptr;
             REF_getter<MsgData::BlockStatusREQ> block_status = nullptr;
+            /// Голова каждого субблока, как её присылал лидер: (round,subblock) -> (offer_hash, att_data_hash).
+            /// Расхождение с уже виденным = форк статуса (лидер показал другой субблок).
+            std::map<std::pair<int,int>, std::pair<THASH_id,THASH_id>> subblock_heads;
+            /// Принятые статусы лидера этого блока: hash(payload) -> конверт NodeMsgREQ
+            /// (в нём подпись лидера над msg_payload). Заполняется только из
+            /// BlockStatusREQ; живёт до коммита (l_blocks.clear()).
+            std::map<THASH_id, REF_getter<bcEvent::NodeMsgREQ>> statuses;
             // std::map<THASH_id /*hb hash*/, std::map<NODE_id,REF_getter<MsgData::GetTxRSP> > >GetTxRSP_m; /// для подсчета ответивших нод
             // bool is_GetTransactionRSP_m_quorum(const THASH_id& h, Cellable* r, IDatabase* mf);
         
@@ -272,8 +290,15 @@ namespace Node
         void broadcastCurrentBlockStatus(bool round_finished);
         bool dl_test_done = false;   // тест-хук MTJS_TEST_DL_FETCH — один раз
 
-        void data_cache_add(const THASH_id &h, const REF_getter<MsgData::Base>& p);
-        REF_getter<MsgData::Base> data_cache_get(const THASH_id& h);
+        /// Кеш консенсуса. disk=true — дополнительно писать в RocksDB под префиксом
+        /// CACHE_PREFIX (переживает рестарт внутри блока: флаги, записи голосов).
+        /// get с disk=true — fallback: нет в памяти, читаем с диска и популируем её.
+        void data_cache_add(const THASH_id &h, const REF_getter<MsgData::Base>& p, bool disk=false);
+        REF_getter<MsgData::Base> data_cache_get(const THASH_id& h, bool disk=false);
+        /// Ключи кеша, уже лежащие на диске: удаляются в том же батче, что блок.
+        std::set<std::string> data_cache_disk_keys;
+        /// attachment_data из кеша по хешу; нет в кеше — ошибка логики (бросает)
+        REF_getter<MsgData::attachment_data> att_from_cache(const THASH_id& h);
         /// Закинуть в кеш диффы/att_data/список tx (их getHash — ключи).
         // void cacheBlockPayloads(const REF_getter<MsgData::attachment_data>& att);
         /// Асинхронно получить данные по хешам из sources; done(true/false).
@@ -284,7 +309,17 @@ namespace Node
         std::string self_ip();
         /// Источники для подгрузки данных субблоков (лидер + enabled-ноды), ip без дублей.
         /// Источники для async_dl — ip подписавших субблок: данные у них точно есть.
-        std::vector<std::string> subblock_data_sources(const REF_getter<MsgData::SubBlock>& s, const REF_getter<BlockMetaFull>& mf);
+        /// Ключ записи голоса: позиция + стадия ("accept"/"slash"). Не зависит от
+        /// offer_hash — иначе подмена оффера лидером обходила бы защиту.
+        THASH_id vote_key(int round, int subblock, const char* stage);
+        /// Write-ahead: один голос на (позиция, стадия). false — уже подписывали
+        /// другое, подписывать нельзя (это была бы доказуемая эквивокация).
+        bool vote_once(const THASH_id& k, const REF_getter<MsgData::BlockInfo>& info);
+
+        /// Откуда тянуть оффер/аттач: лидер первым, затем подписанты субблока.
+        std::vector<std::string> dl_sources(const REF_getter<MsgData::SubBlock>& b, const REF_getter<BlockMetaFull>& mf);
+        /// Колбэк async_dl: только будит идемпотентную обработку статуса (не мутирует состояние).
+        void wake_status(const route_t& route);
         /// Обработка одного субблока текущего статуса: проверка подписей, стадии
         /// (голос за оффер → кворум комитета → apply диффов → кворум диффов → финал),
         /// догрузка отсутствующих данных через async_dl.
@@ -303,7 +338,7 @@ namespace Node
         THASH_id prev_root_hash_Z()
         {
             if(prev_block.valid())
-                return prev_block->blockAcceptedREQ->blockInfo->new_root_hash1;
+                return prev_block->blockInfo->new_root_hash1;
             THASH_id r;
             r.container="";
             return r;
@@ -311,14 +346,14 @@ namespace Node
         int64_t epoch_current()
         {
             if(prev_block.valid())
-                return prev_block->blockAcceptedREQ->blockInfo->heart_beat->new_epoch+1;
+                return prev_block->blockInfo->heart_beat->new_epoch+1;
             return 0;
 
         }
         // Подписанный нами BlockInfo (замок): не даёт подписать два блока на одной высоте.
         // Хранится в БД под "...signed_block...", подгружается при старте.
         REF_getter<MsgData::BlockInfo> block_lock;
-        REF_getter<MsgData::BlockAccepted2REQ> prev_block;
+        REF_getter<MsgData::BlockAcceptedREQ> prev_block;
 
         // ── Шаг 3: сертификат 2/3 за (epoch, root) ──────────────────────────
         // Свои подписанные ValidateBlockRSP: отдаются по GetValidateBlockRSPREQ
@@ -355,7 +390,7 @@ namespace Node
 
         void calc_fee_rewards_nodes(b_params& t, const REF_getter<MsgData::HeartBeatREQ> &lc);
 
-        bool verify_block_all(const REF_getter<MsgData::BlockAccepted2REQ>& lc);
+        bool verify_block_all(const REF_getter<MsgData::BlockAcceptedREQ>& lc);
 
         std::optional<std::string> execute_transaction(const THASH_id &tx_id, b_params &b, const ADDRESS_id &senderAddress,
                 const REF_getter<MsgData::TX> &tx, int64_t epoch);
@@ -453,8 +488,11 @@ namespace Node
 
         bool verify_subblock_sigs(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
                                const REF_getter<BlockMetaFull>& mf);
-        bool subblock_process(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
-                               const REF_getter<BlockMetaFull>& mf);
+        subblock_rc subblock_process(int round, int subblock, const route_t& route,
+                             const REF_getter<MsgData::SubBlock>& b,
+                             const REF_getter<BlockMetaFull>& mf,
+                             std::vector<REF_getter<MsgData::attachment_data>>& atts,
+                             REF_getter<MsgData::BlockAcceptedREQ>& last_cert);
 
 
     };
