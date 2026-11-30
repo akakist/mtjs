@@ -71,18 +71,27 @@ namespace MsgData
         bool last=false;
         // THASH_id result_root_hash;
         // THASH_id att_hash;
-        void add_slashed(const THASH_id& blockAcceptedHash, const NODE_id& n, const blst_cpp::Signature& sig, BlockMetaFull* mf)
+        void add_slashed(const REF_getter<MsgData::ValidateBlockRSP> &r,  const NODE_id& n)
         {
-            slash[blockAcceptedHash]->agg_sig.add(sig);
-            slash[blockAcceptedHash]->node_validators.insert(n);
+            auto h=r->blockInfo->getHash();
+            if(!slash.count(h))
+            {
+                slash[h]=new MsgData::BlockAcceptedREQ;
+                slash[h]->blockInfo=r->blockInfo;
+
+            }
+            slash[h]->agg_sig.add(r->sig);
+            slash[h]->node_validators.insert(n);
         }
 
-        void add_accepted(const THASH_id& blockAcceptedHash, const NODE_id& n, const blst_cpp::Signature& sig, BlockMetaFull* mf)
+        void add_accepted(const REF_getter<MsgData::ValidateBlockRSP> &r,  const NODE_id& n, BlockMetaFull* mf)
         {
             // тот же вариант — это дубль, а не эквивокация
             i128 stake=i128(0);
             THASH_id winner;
             std::map<THASH_id, i128> stakes;
+            auto h=r->blockInfo->getHash();
+
             for(auto& z:accepted)
             {
                 for(auto x: z.second->node_validators)
@@ -98,18 +107,24 @@ namespace MsgData
                     winner=z.first;
                 }
             }
+            if(!accepted.count(h))
+            {
+                accepted.insert({h,new MsgData::BlockAcceptedREQ});
+                accepted[h]->blockInfo=r->blockInfo;
+            }
+
             if(stake * 100 / mf->full_stake_committe > QUORUM)
             {
-                if(blockAcceptedHash==winner)
+                if(h==winner)
                 {
-                    accepted[blockAcceptedHash]->agg_sig.add(sig);
-                    accepted[blockAcceptedHash]->node_validators.insert(n);
+                    accepted[h]->agg_sig.add(r->sig);
+                    accepted[h]->node_validators.insert(n);
                 }
             }
             else
             {
-                    accepted[blockAcceptedHash]->agg_sig.add(sig);
-                    accepted[blockAcceptedHash]->node_validators.insert(n);
+                    accepted[h]->agg_sig.add(r->sig);
+                    accepted[h]->node_validators.insert(n);
             }
 
         }

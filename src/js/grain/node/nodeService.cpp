@@ -1111,6 +1111,7 @@ REF_getter<MsgData::Base> Node::Service::data_cache_get(const THASH_id &h, bool 
     std::string buf;
     if(db_state->getGranule(k,&buf)!=0 || buf.empty()) return nullptr;
     inBuffer in(buf);
+
     auto id=in.get_PN();
     REF_getter<MsgData::Base> p=msgFactory.create(id);
     p->unpack(in);
@@ -1121,39 +1122,33 @@ REF_getter<MsgData::Base> Node::Service::data_cache_get(const THASH_id &h, bool 
 }
 
 
-void Node::Service::async_dl(const std::vector<THASH_id> &hashes,
-                             const std::vector<std::string> &sources,
+void Node::Service::async_dl(const THASH_id &hash,
+                             const std::string &source,
                              std::function<void(bool)> done)
 {
     MUTEX_INSPECTOR;
-    std::set<THASH_id> need;
-    for (auto& h : hashes) need.insert(h);
-    std::set<THASH_id> have;
-    for (auto& h : need)
-        if (data_cache_get(h).valid()) have.insert(h);
+        if (data_cache_get(hash).valid()) 
+        {
+            done(true);
+            return;
+        }
 
-    if (have.size() == need.size())
-    {
-        // всё уже есть — финалайз там же
-        if (done) done(true);
-        return;
-    }
 
     // Дедуп: задача на этот хеш уже в полёте — её колбэк разбудит обработку.
     // Без этого каждый рефреш статуса (0.5с) порождал бы новую загрузку.
-    for (auto& z : dl_tasks)
-        for (auto& nh : need)
-            if (z.second.need.count(nh))
-            {
-                logNode("[dl] уже в полёте task=%lld, пропускаю", (long long)z.second.id);
-                return;
-            }
+    // for (auto& z : dl_tasks)
+    //     for (auto& nh : need)
+    //         if (z.second.need.count(nh))
+    //         {
+    //             logNode("[dl] уже в полёте task=%lld, пропускаю", (long long)z.second.id);
+    //             return;
+    //         }
 
     dl_task t;
     t.id = ++dl_task_seq;
-    t.need = need;
-    t.have = have;
-    t.sources = sources;
+    // t.need = need;
+    // t.have = have;
+    t.source = source;
     t.done = done;
     t.deadline_mks = getNow().v + (int64_t)(DL_TASK_TIMEOUT_SEC * 1000000);
     const int64_t id = t.id;
@@ -1161,55 +1156,59 @@ void Node::Service::async_dl(const std::vector<THASH_id> &hashes,
     sendEvent(ServiceEnum::Timer,
               new timerEvent::SetAlarm(timers::ALARM_DL_TIMEOUT, toRef(std::to_string(id)),
                                        NULL, DL_TASK_TIMEOUT_SEC, this));
-    logNode("[dl] task=%lld start need=%zu have=%zu sources=%zu",
-            (long long)id, need.size(), have.size(), sources.size());
-    requestNextDlSource(dl_tasks[id]);
+    // logNode("[dl] task=%lld start need=%zu have=%zu sources=%zu",
+    //         (long long)id, need.size(), have.size(), sources.size());
+    // requestNextDlSource(dl_tasks[id]);
+    sendEvent(source, ServiceEnum::Node,
+              new bcEvent::GetHashedDataREQ(t.id, hash, self_ip(), ListenerBase::serviceId));
+
 }
 
 void Node::Service::requestNextDlSource(dl_task &t)
 {
-    std::vector<THASH_id> missing;
-    for (auto& h : t.need)
-        if (!t.have.count(h)) missing.push_back(h);
+    // std::vector<THASH_id> missing;
+    // for (auto& h : t.need)
+    //     if (!t.have.count(h)) missing.push_back(h);
 
-    if (missing.empty() || getNow().v >= t.deadline_mks || t.next_source >= t.sources.size())
+    // if (missing.empty() || getNow().v >= t.deadline_mks || t.next_source >= t.source.size())
     {
         auto done = t.done;
         const int64_t id = t.id;
         dl_tasks.erase(id);
-        logNode("[dl] task=%lld fail missing=%zu sources_used=%zu/%zu",
-                (long long)id, missing.size(), t.next_source, t.sources.size());
+        // logNode("[dl] task=%lld fail missing=%zu sources_used=%zu/%zu",
+        //         (long long)id, missing.size(), t.next_source, t.source.size());
         if (done) done(false);
         return;
     }
 
-    auto to = t.sources[t.next_source++];
-    logNode("[dl] task=%lld request %zu hashes (source %zu/%zu)",
-            (long long)t.id, missing.size(), t.next_source, t.sources.size());
-    sendEvent(to, ServiceEnum::Node,
-              new bcEvent::GetHashedDataREQ(t.id, missing, self_ip(), route_t()));
+    // auto to = t.source[t.next_source++];
+    // logNode("[dl] task=%lld request %zu hashes (source %zu/%zu)",
+    //         (long long)t.id, missing.size(), t.next_source, t.source.size());
+    sendEvent(t.source, ServiceEnum::Node,
+              new bcEvent::GetHashedDataREQ(t.id, t.need, self_ip(), ListenerBase::serviceId));
 }
 
 bool Node::Service::on_GetHashedDataREQ(const bcEvent::GetHashedDataREQ *e)
 {
     MUTEX_INSPECTOR;
-    std::vector<int> statuses;
-    std::vector<REF_getter<MsgData::Base>> data;
-    for (auto& h : e->hashes)
-    {
-        auto p = data_cache_get(h);
+    // std::vector<int> statuses;
+    // std::vector<REF_getter<MsgData::Base>> data;
+    // for (auto& h : e->hashes)
+    // {
+        auto p = data_cache_get(e->hash);
         if (p.valid())
         {
-            statuses.push_back(HashedData::OK);
-            data.push_back(p);
+            passEvent(new bcEvent::GetHashedDataRSP(e->task_id,e->hash,p,poppedFrontRoute(e->route)));
+            // statuses.push_back(HashedData::OK);
+            // data.push_back(p);
         }
-        else
-            statuses.push_back(HashedData::NOT_FOUND);
-    }
-    logNode("[dl] serve task=%lld asked=%zu found=%zu",
-            (long long)e->task_id, e->hashes.size(), data.size());
-    sendEvent(e->reply_to, ServiceEnum::Node,
-              new bcEvent::GetHashedDataRSP(e->task_id, e->hashes, statuses, data, route_t()));
+    //     else
+    //         statuses.push_back(HashedData::NOT_FOUND);
+    // }
+    // logNode("[dl] serve task=%lld asked=%zu found=%zu",
+    //         (long long)e->task_id, e->hashes.size(), data.size());
+    // sendEvent(e->reply_to, ServiceEnum::Node,
+    //           new bcEvent::GetHashedDataRSP(e->task_id, e->hashes, statuses, data, route_t()));
     return true;
 }
 
@@ -1220,39 +1219,45 @@ bool Node::Service::on_GetHashedDataRSP(const bcEvent::GetHashedDataRSP *r)
     if (it == dl_tasks.end())
     {
         // ответ на уже завершённую/просроченную задачу
+        logNode("if (it == dl_tasks.end())");
         return true;
     }
     dl_task& t = it->second;
+    data_cache_add(it->second.need,r->data.get());
 
-    size_t k = 0;   // индекс в data (только OK)
-    for (size_t i = 0; i < r->hashes.size(); i++)
-    {
-        if (i >= r->statuses.size()) break;
-        if (r->statuses[i] != HashedData::OK) continue;
-        if (k >= r->data.size()) break;
-        auto p = r->data[k++];
-        if (!p.valid()) continue;
-        if (p->getHash() != r->hashes[i])
-        {
-            logNode("[dl] task=%lld BAD_HASH for %s",
-                    (long long)r->task_id, r->hashes[i].str().c_str());
-            continue;
-        }
-        data_cache_add(p->getHash(),p.get());
-        t.have.insert(r->hashes[i]);
-    }
+    t.done(true);
 
-    if (t.have.size() == t.need.size())
-    {
-        auto done = t.done;
-        const int64_t id = t.id;
-        dl_tasks.erase(it);
-        logNode("[dl] task=%lld complete", (long long)id);
-        if (done) done(true);
-        return true;
-    }
+    sendEvent(ServiceEnum::Timer,new timerEvent::StopAlarm(timers::ALARM_DL_TIMEOUT,toRef(std::to_string(r->task_id)), this));
+    dl_tasks.erase(r->task_id);
+    // size_t k = 0;   // индекс в data (только OK)
+    // for (size_t i = 0; i < r->hashes.size(); i++)
+    // {
+    //     if (i >= r->statuses.size()) break;
+    //     if (r->statuses[i] != HashedData::OK) continue;
+    //     if (k >= r->data.size()) break;
+    //     auto p = r->data[k++];
+    //     if (!p.valid()) continue;
+    //     if (p->getHash() != r->hashes[i])
+    //     {
+    //         logNode("[dl] task=%lld BAD_HASH for %s",
+    //                 (long long)r->task_id, r->hashes[i].str().c_str());
+    //         continue;
+    //     }
+    //     data_cache_add(p->getHash(),p.get());
+    //     t.have.insert(r->hashes[i]);
+    // }
 
-    requestNextDlSource(t);
+    // if (t.have.size() == t.need.size())
+    // {
+    //     auto done = t.done;
+    //     const int64_t id = t.id;
+    //     dl_tasks.erase(it);
+    //     logNode("[dl] task=%lld complete", (long long)id);
+    //     if (done) done(true);
+    //     return true;
+    // }
+
+    // requestNextDlSource(t);
     return true;
 }
 

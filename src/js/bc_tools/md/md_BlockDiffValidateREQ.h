@@ -32,30 +32,12 @@ namespace MsgData
         {
             return new BlockDiffValidateREQ();
         }
-        // REF_getter<BlockAcceptedREQ> blockAcceptedREQ;
-
-        // std::vector<THASH_id> tx_hashes;
-        // std::map<std::string, std::string> diffs;
-        // std::set<std::string> deleted;
         REF_getter<MsgData::attachment_data> att_data;
         void update(Blake2bHasher& h) const
         {
     MUTEX_INSPECTOR;
-            // blockAcceptedREQ->update(h);
-            // for(auto& t: tx_hashes)
-            // {
-            //     h.update(t.container);
-            // }
-            // for(auto& t: diffs)
-            // {
-            //     h.update(t.first);
-            //     h.update(t.second);
-            // }
             att_data->update(h);
 
-            // for(auto& z: deleted)
-            //     h.update(z.c_str());
-            // lc->update(h);
         }
         void pack(outBuffer& b) const final
         {

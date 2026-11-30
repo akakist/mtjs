@@ -23,7 +23,6 @@ namespace MsgData
         }
         /// TODO - нужно выкинуть контент tx_hashes att_data  diffs. deleted - нужен ли, у нас схема удаления сейчас работает без этого вроде
         REF_getter<BlockInfo> blockInfo;
-        // REF_getter<attachment_data> att_data;
         blst_cpp::Signature sig;
         NODE_id node_validator;
 
