@@ -34,8 +34,8 @@ struct IDatabase: public Refcountable
 
 REF_getter<Cellable>  getRoot(IDatabase *db, const REF_getter<MsgData::BlockAcceptedREQ>& pb);
 REF_getter<MsgData::BlockAcceptedREQ> load_last_block(IDatabase *db);
-REF_getter<MsgData::BlockInfo> load_signed_block(IDatabase *db);
-void store_signed_block(IDatabase *db, const REF_getter<MsgData::BlockInfo> &bi);
+// REF_getter<MsgData::BlockInfo> load_signed_block(IDatabase *db);
+// void store_signed_block(IDatabase *db, const REF_getter<MsgData::BlockInfo> &bi);
 
 /// Голоса узла за высоту (cli): blockInfo+sig и ba_hash+sig.
 /// Пишется сразу при изменении, подгружается на старте; тело не хранится.

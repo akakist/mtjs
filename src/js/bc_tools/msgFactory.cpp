@@ -67,7 +67,6 @@ MsgFactory::MsgFactory()
     registerMsg(msgid::GetContractDataREQ, MsgData::GetContractDataREQ::construct);
     registerMsg(msgid::GetContractDataRSP, MsgData::GetContractDataRSP::construct);
     registerMsg(msgid::BlockDiffValidateREQ, MsgData::BlockDiffValidateREQ::construct);
-    registerMsg(msgid::BlockDBStore, MsgData::BlockDBStore::construct);
     registerMsg(msgid::GetContractREQ, MsgData::GetContractREQ::construct);
     registerMsg(msgid::GetContractRSP, MsgData::GetContractRSP::construct);
 

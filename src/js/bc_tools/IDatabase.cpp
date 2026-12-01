@@ -17,28 +17,15 @@ REF_getter<MsgData::BlockAcceptedREQ> load_last_block(IDatabase *db)
         inBuffer in(buf);
         // 
         last_block->unpack2(in);
+        if(!last_block->blockInfo.valid())
+        {
+            logErr2("if(!last_block->blockInfo.valid())");
+        }
 
     }
+    else logErr2("load lastblock fail");
     return last_block;
 }
-// REF_getter<MsgData::BlockInfo> load_signed_block(IDatabase *db)
-// {
-//     std::string buf;
-//     db->getGranule("...signed_block...",&buf);
-//     REF_getter<MsgData::BlockInfo> bi=nullptr;
-//     if (buf.size()) {
-//         bi=new MsgData::BlockInfo;
-//         inBuffer in(buf);
-//         bi->unpack(in);
-//     }
-//     return bi;
-// }
-// void store_signed_block(IDatabase *db, const REF_getter<MsgData::BlockInfo> &bi)
-// {
-//     // Не пишем синхронно из обработчика: запись идёт через отложенный батч узла
-//     // (как last_block). См. client_node.cpp: db_to_save_Z.add("...signed_block...", ...).
-//     (void)db; (void)bi;
-// }
 REF_getter<Cellable> getRoot(IDatabase *db, const REF_getter<MsgData::BlockAcceptedREQ>& pb)
 {
     REF_getter<Cellable> r = new Cellable(NULL,"");

@@ -149,7 +149,6 @@ namespace Node
         bool GetTxRSP(const MsgData::GetTxRSP* r, const NODE_id & src_node, const route_t& route);
         bool ValidateBlockREQ(const MsgData::ValidateBlockREQ* r, const NODE_id & src_node, const route_t& route);
         bool ValidateBlockRSP(const MsgData::ValidateBlockRSP* r, const NODE_id & src_node, const route_t& route);
-        bool BlockDBStore(const MsgData::BlockDBStore* r, const NODE_id & src_node, const route_t& route);
 
         bool BlockDiffValidateREQ(const MsgData::BlockDiffValidateREQ* r, const NODE_id & src_node, const route_t& route);
         // bool BlockDiffValidateREQ_sync(const MsgData::BlockDiffValidateREQ* r, const NODE_id & src_node, const route_t& route);
@@ -158,7 +157,7 @@ namespace Node
         // шаг 3: запрос/ответ сертификата 2/3 за высоту
         
         ///? Зачем нужен GetValidateBlockRSPREQ, GetValidateBlockRSPRSP
-        bool UnlockRoundREQ(const MsgData::UnlockRoundREQ* r, const NODE_id & src_node, const route_t& route);
+        // bool UnlockRoundREQ(const MsgData::UnlockRoundREQ* r, const NODE_id & src_node, const route_t& route);
 
 
 
@@ -305,7 +304,7 @@ namespace Node
         void async_dl(const THASH_id& hashes,
                       const std::string& sources,
                       std::function<void(bool)> done);
-        void requestNextDlSource(dl_task& t);
+        // void requestNextDlSource(dl_task& t);
         std::string self_ip();
         /// Источники для подгрузки данных субблоков (лидер + enabled-ноды), ip без дублей.
         /// Источники для async_dl — ip подписавших субблок: данные у них точно есть.
@@ -359,10 +358,10 @@ namespace Node
         // Свои подписанные ValidateBlockRSP: отдаются по GetValidateBlockRSPREQ
         // другому лидеру. Держим 2 последние эпохи — отвечать нужно и после
         // применения блока (часть комитета к моменту сбора уже применила).
-        std::map<int64_t, REF_getter<MsgData::ValidateBlockRSP>> my_signed_rsp;
+        // std::map<int64_t, REF_getter<MsgData::ValidateBlockRSP>> my_signed_rsp;
         // hb чужого лидера, виденный в PingREQ: признак, что на высоте был
         // подписан блок, даже если мы сами ValidateBlockREQ не получали.
-        std::map<int64_t, REF_getter<MsgData::HeartBeatREQ>> seen_hb;
+        // std::map<int64_t, REF_getter<MsgData::HeartBeatREQ>> seen_hb;
 
         
         // void unlockRoundLocal(int64_t epoch, const THASH_id& base);
@@ -484,7 +483,7 @@ namespace Node
         
 
         void apply_diffs(const THASH_id &att_hash, const route_t& route, int round, int subblock, const REF_getter<MsgData::BlockInfo>& b);
-        void apply_slash(const REF_getter< MsgData::Slash>&s , const route_t& route, int round, int subblock);
+        void apply_slash(const REF_getter< MsgData::Slash>&s , const route_t& route, int round, int subblock, const THASH_id& prev_root);
 
         bool verify_subblock_sigs(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
                                const REF_getter<BlockMetaFull>& mf);
@@ -492,7 +491,7 @@ namespace Node
                              const REF_getter<MsgData::SubBlock>& b,
                              const REF_getter<BlockMetaFull>& mf,
                              std::vector<REF_getter<MsgData::attachment_data>>& atts,
-                             REF_getter<MsgData::BlockAcceptedREQ>& last_cert,const REF_getter<MsgData::HeartBeatREQ>& hb);
+                             REF_getter<MsgData::BlockAcceptedREQ>& last_cert,const THASH_id& expected_prev, const REF_getter<MsgData::HeartBeatREQ>& hb);
 
 
     };

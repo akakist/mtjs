@@ -112,7 +112,11 @@ bool Node::Service::on_startService(const systemEvent::startService *)
     if(prev_block.valid())
     {
         if(!verify_block_all(prev_block))
+        {
+            logNode("if(!verify_block_all(prev_block))");
             prev_block=NULL;
+
+        }
     }
 
     for (auto &z : rpc_addr)
@@ -561,15 +565,10 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
         case msgid::ValidateBlockREQ:
             // last_activity_time=iUtils->getNow().v;
             return ValidateBlockREQ(static_cast<const MsgData::ValidateBlockREQ *>(msg.get()), m->node_signer, m->route);
-        case msgid::UnlockRoundREQ:
-            return UnlockRoundREQ(static_cast<const MsgData::UnlockRoundREQ *>(msg.get()), m->node_signer, m->route);
-        case msgid::BlockAcceptedREQ:
-            // last_activity_time=iUtils->getNow().v;
-            return BlockDBStore(static_cast<const MsgData::BlockDBStore *>(msg.get()), m->node_signer, m->route);
+        // case msgid::BlockAcceptedREQ:
+        //     return BlockAcceptedREQ(static_cast<const MsgData::BlockAcceptedREQ *>(msg.get()), m->node_signer, m->route);
         case msgid::BlockDiffValidateREQ:
             return BlockDiffValidateREQ(static_cast<const MsgData::BlockDiffValidateREQ *>(msg.get()), m->node_signer, m->route);
-        case msgid::BlockDBStore:
-            return BlockDBStore(static_cast<const MsgData::BlockDBStore *>(msg.get()), m->node_signer, m->route);
 
         default:
             throw CommonError("unjandled3 MsgData %s", msgName(msg->type));
@@ -584,7 +583,6 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
         case msgid::ValidateBlockREQ:
         case msgid::BlockAcceptedREQ:
         case msgid::ConfirmLeaderREQ:
-        case msgid::BlockDBStore:
 
         default:
             logNode("skipped in sync mode %s", msgName(msg->type));
@@ -1164,29 +1162,6 @@ void Node::Service::async_dl(const THASH_id &hash,
 
 }
 
-void Node::Service::requestNextDlSource(dl_task &t)
-{
-    // std::vector<THASH_id> missing;
-    // for (auto& h : t.need)
-    //     if (!t.have.count(h)) missing.push_back(h);
-
-    // if (missing.empty() || getNow().v >= t.deadline_mks || t.next_source >= t.source.size())
-    {
-        auto done = t.done;
-        const int64_t id = t.id;
-        dl_tasks.erase(id);
-        // logNode("[dl] task=%lld fail missing=%zu sources_used=%zu/%zu",
-        //         (long long)id, missing.size(), t.next_source, t.source.size());
-        if (done) done(false);
-        return;
-    }
-
-    // auto to = t.source[t.next_source++];
-    // logNode("[dl] task=%lld request %zu hashes (source %zu/%zu)",
-    //         (long long)t.id, missing.size(), t.next_source, t.source.size());
-    sendEvent(t.source, ServiceEnum::Node,
-              new bcEvent::GetHashedDataREQ(t.id, t.need, self_ip(), ListenerBase::serviceId));
-}
 
 bool Node::Service::on_GetHashedDataREQ(const bcEvent::GetHashedDataREQ *e)
 {

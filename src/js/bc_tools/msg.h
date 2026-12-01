@@ -68,7 +68,7 @@ namespace msgid
         BlockInfo=4,
         BlockAcceptedREQ=5,
         GetTxREQ=6,GetTxRSP=7,
-        BlockDBStore=8,
+        // BlockDBStore=8,
         DoHeartBeatREQ=9,
         ConfirmLeaderREQ=10, ConfirmLeaderRSP=11,
         TX=12,
