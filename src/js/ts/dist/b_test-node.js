@@ -67,7 +67,7 @@ const KEYS_PATH = std.getenv("MTJS_KEYS_PATH") || "keys_test.json";
                 console.log("TX REPORT " + jstr(obj));
             });
             console.log(rsp);
-            sleep(200);
+            sleep(500);
         }
     }
     const nums = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];

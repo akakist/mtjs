@@ -37,7 +37,7 @@ bool subblock_take_stake(const REF_getter<BlockMetaFull>& mf, const NODE_id& n, 
 }
 
 
-void Node::Service::apply_slash(const REF_getter< MsgData::Slash>&s , const route_t& route, int round, int subblock)
+void Node::Service::apply_slash(const REF_getter< MsgData::Slash>&s , const route_t& route, int round, int subblock, const THASH_id& prev_root)
 {
     MUTEX_INSPECTOR;
     if(!s.valid() || s->nodes.empty())
@@ -132,7 +132,7 @@ void Node::Service::apply_slash(const REF_getter< MsgData::Slash>&s , const rout
     data_cache_add(new_att_hash,att.get());
 
     REF_getter<MsgData::BlockInfo> blockInfo=
-        new MsgData::BlockInfo(new_root,new_att_hash,sb->offer_hash,bt.block_status->hb);
+        new MsgData::BlockInfo(new_root,new_att_hash,sb->offer_hash,prev_root,bt.block_status->hb);
 
     REF_getter<MsgData::ValidateBlockRSP> rsp=new MsgData::ValidateBlockRSP();
     rsp->blockInfo=blockInfo;
@@ -201,6 +201,7 @@ Node::subblock_rc Node::Service::subblock_process(int round, int subblock, const
                                const REF_getter<BlockMetaFull>& mf,
                                std::vector<REF_getter<MsgData::attachment_data>>& atts,
                                REF_getter<MsgData::BlockAcceptedREQ>& last_cert,
+                               const THASH_id& expected_prev,
                                 const REF_getter<MsgData::HeartBeatREQ>& hb)
 {
     // auto b=rd->subblocks[subblock];
@@ -287,15 +288,16 @@ Node::subblock_rc Node::Service::subblock_process(int round, int subblock, const
     }
     bool quorum_slash=(maxstake_slash*100)/mf->full_stake_all > QUORUM;
 
-    // Серт последней стадии: сначала accept, в логике слэша перекрывается на slash.
-    // Отдельная проверка «был ли слэш / был ли по нему кворум» тогда не нужна —
-    // это закодировано самим значением lastCert.
+    // Серт ТОЛЬКО этого субблока (не наследуем от предыдущего).
+    // accepted — состояние до слэша, slash — после; слэш перебивает accepted.
+    REF_getter<MsgData::BlockAcceptedREQ> this_cert=nullptr;
+
     if(quorum_all)
     {
-        last_cert=b->accepted[winner_all];
-        if(!last_cert->blockInfo.valid())
+        this_cert=b->accepted[winner_all];
+        if(!this_cert->blockInfo.valid())
             throw CommonError("subblock_process: accepted cert without blockInfo @#452");
-        atts.push_back(att_from_cache(last_cert->blockInfo->att_data_hash));
+        atts.push_back(att_from_cache(this_cert->blockInfo->att_data_hash));
     }
     
     /// проверка на слеш.
@@ -362,17 +364,17 @@ Node::subblock_rc Node::Service::subblock_process(int round, int subblock, const
                 if(!s) throw CommonError("if(!s) 234##");
                 if(!data_cache_get(blake2b_hash(b->offer_hash.container+"slash_applied")).valid())
                 {
-                    apply_slash(s,route,round,subblock);
+                    apply_slash(s,route,round,subblock,expected_prev);
                     data_cache_add(blake2b_hash(b->offer_hash.container+"slash_applied"), new MsgData::Integer(1));
                     return SUB_WAIT;
                 }
                 // слэш набрал кворум — он последняя стадия и перекрывает accept
                 if(quorum_slash)
                 {
-                    last_cert=b->slash[winner_slash];
-                    if(!last_cert->blockInfo.valid())
+                    this_cert=b->slash[winner_slash];
+                    if(!this_cert->blockInfo.valid())
                         throw CommonError("subblock_process: slash cert without blockInfo @#453");
-                    atts.push_back(att_from_cache(last_cert->blockInfo->att_data_hash));
+                    atts.push_back(att_from_cache(this_cert->blockInfo->att_data_hash));
                 }
             }
         }
@@ -401,10 +403,23 @@ Node::subblock_rc Node::Service::subblock_process(int round, int subblock, const
 
     // }
     
-    if(!last_cert.valid())
+    // Жёсткая сцепка: серт этого субблока должен ссылаться на ожидаемый корень
+    // (для sb_0 — база раунда, дальше — финальный корень предыдущего субблока).
+    if(this_cert.valid() && this_cert->blockInfo->prev_root != expected_prev)
+        throw CommonError("subblock_process: prev_root mismatch round=%d subblock=%d expected=%s got=%s",
+                          round, subblock, expected_prev.str().c_str(),
+                          this_cert->blockInfo->prev_root.str().c_str());
+
+    if(!this_cert.valid())
+    {
         return SUB_WAIT;        // кворума нет — ждём голоса
+    }
+
+    last_cert=this_cert;        // серт этого субблока
     if(b->last)
+    {
         return SUB_FINAL;       // лидер закрыл цепочку, серт последней стадии есть
+    }
     return SUB_NEXT;
 }
 bool Node::Service::verify_subblock_sigs(int round, int subblock, const route_t& route, const REF_getter<MsgData::SubBlock>& b,
@@ -476,6 +491,19 @@ bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_
     //     return true;
     if(!e || !e->hb.valid())
         return true;
+
+    // Мы позади: статус построен на более новом корне, чем наш prev_block.
+    // Догоняемся (prev-block -> sync) и НЕ обрабатываем этот статус —
+    // иначе чужой статус ляжет в l_blocks под ключом нашего старого корня.
+    if (!sync_in_progress && e->hb->prev_root_hash_1 != prev_root_hash_Z())
+    {
+        logNode("BlockStatusREQ: prev_root mismatch remote=%s local=%s, asking prev-block",
+                e->hb->prev_root_hash_1.str().c_str(), prev_root_hash_Z().str().c_str());
+        sendEvent(mf->leader_ip,ServiceEnum::Node, new bcEvent::GetPrevBlockREQ(e->hb->prev_root_hash_1,
+                                               ListenerBase::serviceId));
+        return true;
+    }
+
     if(bt.block_status.valid() && !bt.block_status->hb->equals(e->hb))
     {
         return true;
@@ -518,12 +546,6 @@ bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_
     }
 
 
-    if (!sync_in_progress && e->hb.valid() && e->hb->prev_root_hash_1 != prev_root_hash_Z())
-    {
-        logNode("BlockStatusREQ: prev_root mismatch remote=%s local=%s, asking prev-block", e->hb->prev_root_hash_1.str().c_str(), prev_root_hash_Z().str().c_str());
-        passEvent(new bcEvent::GetPrevBlockREQ(e->hb->prev_root_hash_1,
-                                               poppedFrontRoute(route)));
-    }
     /// освежаем block_status у себя
     REF_getter<MsgData::GetTxRSP> r=new MsgData::GetTxRSP();
     for(auto& z: transaction_pool_of_leader)
@@ -548,6 +570,8 @@ bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_
     {
         std::vector<REF_getter<MsgData::attachment_data>> atts;
         REF_getter<MsgData::BlockAcceptedREQ> last_cert=nullptr;
+        // База раунда для sb_0; дальше — финальный корень предыдущего субблока.
+        THASH_id expected_prev=e->hb->prev_root_hash_1;
         for(auto& kv: round_it->second->subblocks)   // map по индексу субблока
         {
             // подписи проверяем ДО входа в subblock_process: там только консенсус
@@ -566,11 +590,13 @@ bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_
                             kv.first,kv.second->offer_hash.str().c_str());
                 return true;
             }
-            switch(subblock_process(mf->round,kv.first,route,kv.second,mf,atts,last_cert,e->hb))
+            switch(subblock_process(mf->round,kv.first,route,kv.second,mf,atts,last_cert,expected_prev,e->hb))
             {
             case SUB_WAIT:
                 return true;                 // не устоялся — ждём следующий статус
             case SUB_NEXT:
+                if(last_cert.valid() && last_cert->blockInfo.valid())
+                    expected_prev=last_cert->blockInfo->new_root_hash1;
                 continue;                    // устоялся, идём к следующему
             case SUB_FINAL:
                 finalize_round(mf->round,route,atts,last_cert);
@@ -636,6 +662,13 @@ void Node::Service::process_offer(const THASH_id & offer, const REF_getter<MsgDa
             .gas_create_address   = v->getValue("gas_create_address"),
         };
         b.blockStatusREQ=l_blocks[prev_root_hash_Z()].block_status;
+        // Корень ДО этого субблока: для sb_0 — база раунда (hb->prev_root_hash_1),
+        // для остальных — корень, накопленный предыдущими субблоками.
+        // proceed_merkle до execute_block безвреден: на чистом дереве даёт текущий корень,
+        // его дамп потом перезапишется внутри execute_block.
+        const THASH_id prev_root = (subblock == 0)
+            ? b.blockStatusREQ->hb->prev_root_hash_1
+            : proceed_merkle_on_transaction_pool_hashers(root, db_to_save_Z);
         auto new_root_hash = execute_block(b, b.blockStatusREQ->hb,validateBlockREQ);
                 
         std::map<std::string, std::string> diffs;
@@ -665,7 +698,7 @@ void Node::Service::process_offer(const THASH_id & offer, const REF_getter<MsgDa
         }
 
         logNode("in blockinfo atthash %s",b.att_data->getHash().str().c_str());
-        REF_getter<MsgData::BlockInfo> blockInfo = new MsgData::BlockInfo(new_root_hash,b.att_data->getHash(), offer,b.blockStatusREQ->hb);
+        REF_getter<MsgData::BlockInfo> blockInfo = new MsgData::BlockInfo(new_root_hash,b.att_data->getHash(), offer,prev_root,b.blockStatusREQ->hb);
         // blockInfo->offer_hash = offer;   // хеш оффера — в blockInfo
         // blockInfo->att_data_hash=b.att_data->getHash();
         // blockInfo->new_root_hash1=new_root_hash;
@@ -818,6 +851,7 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::BlockAcceptedREQ>
     for (auto& z : stale)
         stale_cache[z.first] = { z.second, now };
 
+    logNode("db_state->write_granules_batch(db_to_save_Z);");
     db_state->write_granules_batch(db_to_save_Z);
     if (!local_deletes.empty()) {
         int skipped = 0;
