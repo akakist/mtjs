@@ -57,7 +57,7 @@ void Node::Service::dump_tree(Cellable* c, IDatabase* db, const char* tag, int d
 bool Node::Service::BlockDiffValidateREQ(const MsgData::BlockDiffValidateREQ* r, const NODE_id & src_node, const route_t& route)
 {
     MUTEX_INSPECTOR;
-    logNode("BlockDiffValidateREQ: att_data %s",r->att_data->getHash().str().c_str());
+    DBG(logNode("BlockDiffValidateREQ: att_data %s",r->att_data->getHash().str().c_str()));
     if(!r->att_data.valid())
         throw CommonError("BlockDiffValidateREQ: no att_data @#448");
     data_cache_add(r->att_data->getHash(),r->att_data.get());

@@ -331,7 +331,7 @@ namespace Node
         /// батч (поздние гранулы перезаписывают ранние) и сбросить в базу как в BlockStore.
         void finalize_round(int round, const route_t& route,
                             const std::vector<REF_getter<MsgData::attachment_data>>& atts, const REF_getter<MsgData::BlockAcceptedREQ>& cert);
-        std::map<THASH_id/* block */,std::map<int, REF_getter<BlockMetaFull>> >block_meta_full;
+        std::map<THASH_id/* block */,std::map<int, REF_getter<BlockMetaFull>> >block_meta;
         REF_getter<BlockMetaFull> getMetaFull(const THASH_id &meta_root_hash = THASH_id());
 
         THASH_id prev_root_hash_Z()
@@ -373,7 +373,7 @@ namespace Node
         void clear()
         {
             l_blocks.clear();
-            block_meta_full.clear();
+            block_meta.clear();
             transaction_pool_of_leader.clear();
             prev_block=NULL;
 
@@ -491,7 +491,7 @@ namespace Node
                              const REF_getter<MsgData::SubBlock>& b,
                              const REF_getter<BlockMetaFull>& mf,
                              std::vector<REF_getter<MsgData::attachment_data>>& atts,
-                             REF_getter<MsgData::BlockAcceptedREQ>& last_cert,const THASH_id& expected_prev, const REF_getter<MsgData::HeartBeatREQ>& hb);
+                             REF_getter<MsgData::BlockAcceptedREQ>& last_cert,const THASH_id& expected_prev, const REF_getter<MsgData::HeartBeatREQ>& hb, bool is_finished);
 
 
     };

@@ -20,7 +20,7 @@ bool Node::Service::GetTxRSP(const MsgData::GetTxRSP *r, const NODE_id &src_node
     for (auto &z : r->trs)
     {
         THASH_id h = z->getHash();
-        logNode("transaction_pool_of_leader.insert({h, z});");
+        // logNode("transaction_pool_of_leader.insert({h, z});");
         transaction_pool_of_leader.insert({h, z});
     }
     

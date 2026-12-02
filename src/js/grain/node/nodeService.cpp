@@ -239,8 +239,8 @@ bool Node::Service::on_timer(const timerEvent::TickTimer *e)
         auto mf=getMetaFull();
         if(mf->leader().name==this_node_name)
         {
-            bool fin = getNow() > mf->subblock_deadline()
-                    || (transaction_pool_of_leader.empty() && getNow() > mf->empty_round_deadline());
+            // 2.5с от начала слота — жёсткий дедлайн; «новых tx нет» ловится внутри broadcast.
+            bool fin = getNow() > mf->subblock_deadline();
             broadcastCurrentBlockStatus(fin);
         }
         return true;
@@ -1371,18 +1371,13 @@ void Node::Service::broadcastCurrentBlockStatus(bool round_finished)
         round->round_timestamp=getNow();
     }
 
-    // Рассылка новых субблоков — только до половины слота.
-    round->finished=round_finished;
-    if(!round->finished)
+    // Новые tx. Если их больше нет, а субблоки уже были — блок закрыт.
+    if(!round_finished)
     {
-        const TIME_mks now=iUtils->getNow();
-
         // оффер из ещё не разосланных tx
         REF_getter<MsgData::ValidateBlockREQ> offer=new MsgData::ValidateBlockREQ;
         offer->heart_beat=bt.block_status->hb;   // хеш оффера уникален за счёт hb раунда (важно для пустого)
 
-        // TODOZ(1): сделано — оффер собирается collectTx() (упорядочено по nonce).
-        // tx_sent оставлен сетом; флаг через data_cache (hash(tx+"sent")) — опционально.
         auto txs=collectTx();
         for(auto& t: txs)
         {
@@ -1406,29 +1401,31 @@ void Node::Service::broadcastCurrentBlockStatus(bool round_finished)
             logNode("[blockstatus] offer %s txs=%zu subblocks=%zu",
                     sb->offer_hash.str().c_str(), offer->transaction_bodies.size(), round->subblocks.size());
         }
-
-        // TODOZ(2): сделано — слэш-субблок (SUBBLOCK_SLASH) убран.
-        // Нода сама решает кого слэшнуть, слэшит локально и голосует в slash-контейнер
-        // (ValidateBlockRSP.slash=true).
-
-        // Субблоков больше не будет:
-        //   * вышли за половину слота (обычный дедлайн);
-        //   * tx так и не появились — заканчиваем по короткому пустому дедлайну (1с).
-
-        // TODOZ(3): сделано — finished приходит параметром; расчёт дедлайна унесён в caller (on_timer).
+        else if(!round->subblocks.empty())
+        {
+            // новых tx нет, но субблоки уже были — закрываем блок
+            round_finished=true;
+        }
     }
 
-    // Цепочка субблоков закрыта решением лидера (время слота кончается).
-    // Пометка last — единственный сигнал получателю, что дальше субблоков не будет.
-    if(round->finished && !round->subblocks.empty())
+    // Раунд закрыт решением лидера: статус is_finished + финальный (пустой)
+    // субблок. Он исполняется как обычный accept (execute_block с нулём tx),
+    // поэтому срабатывает блочная бухгалтерия (block_height, mark_activity) —
+    // иначе last_update нод протухает и vne пустеет.
+    if(round_finished && !bt.block_status->is_finished)
     {
-        auto& lb=round->subblocks.rbegin()->second;
-        if(!lb->last)
-        {
-            lb->last=true;
-            logNode("[blockstatus] round %d: последний субблок %s помечен last",
-                    mf->round, lb->offer_hash.str().c_str());
-        }
+        bt.block_status->is_finished=true;
+
+        REF_getter<MsgData::ValidateBlockREQ> foff=new MsgData::ValidateBlockREQ;
+        foff->heart_beat=bt.block_status->hb;
+        auto fh=foff->getHash();
+        data_cache_add(fh, foff.get());
+        broadcast_MsgEvent_via_broadcaster(foff.get(), mf->tree_all_nodes);
+
+        REF_getter<MsgData::SubBlock> fb=new MsgData::SubBlock;
+        fb->offer_hash=fh;
+        round->subblocks[round->subblocks.size()]=fb;
+        logNode("[blockstatus] round %d: финальный (пустой) субблок %s", mf->round, fh.str().c_str());
     }
 
     broadcast_MsgEvent_via_broadcaster(bt.block_status.get(), mf->tree_all_nodes);
@@ -1611,7 +1608,8 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
         if (!st.valid()) 
             throw CommonError("if (!st.valid()) ");
         st->tx_count++;
-        logNode("tx_count %lld",st->tx_count);
+        if(this_node_name.container=="n0")
+            logNode("state: tx_count %lld",st->tx_count);
     }
     // ▲▲▲    
     int64_t gasLimitTokens = 0, priority = 0, value = 0;
@@ -1802,8 +1800,8 @@ REF_getter<BlockMetaFull> Node::Service::getMetaFull(const THASH_id &meta_root_h
     // нашего текущего — иначе мету для проверяемого блока не собрать.
     auto b = meta_root_hash.container.empty() ? prev_root_hash_Z() : meta_root_hash;
     // auto round=ti_ / HB_TIME_WINDOW;
-    auto it=block_meta_full.find(b);
-    if(it!=block_meta_full.end())
+    auto it=block_meta.find(b);
+    if(it!=block_meta.end())
     {
         auto i2=it->second.find(round);
         if(i2!=it->second.end())
@@ -1812,7 +1810,7 @@ REF_getter<BlockMetaFull> Node::Service::getMetaFull(const THASH_id &meta_root_h
     }
 
     REF_getter<BlockMetaFull> m=new BlockMetaFull();
-    block_meta_full[b][round]=m;
+    block_meta[b][round]=m;
     m->round=round;
     m->round_start = prev_block.valid()
         ? TIME_mks{prev_block->blockInfo->heart_beat->block_timestamp.v + (int64_t)round * ROUND_DURATION}

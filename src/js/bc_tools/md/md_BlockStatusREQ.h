@@ -68,7 +68,6 @@ namespace MsgData
         
         std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>> accepted;
         std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>> slash;
-        bool last=false;
         // THASH_id result_root_hash;
         // THASH_id att_hash;
         void add_slashed(const REF_getter<MsgData::ValidateBlockRSP> &r,  const NODE_id& n)
@@ -107,25 +106,19 @@ namespace MsgData
                     winner=z.first;
                 }
             }
+            // После кворума принимаем только победивший хеш. Важно не создавать
+            // серт для проигравшего хеша: у него не будет ни одной подписи, и
+            // сериализация статуса упадёт на "empty aggregate signature".
+            if(stake * 100 / mf->full_stake_committe > QUORUM && h != winner)
+                return;
+
             if(!accepted.count(h))
             {
                 accepted.insert({h,new MsgData::BlockAcceptedREQ});
                 accepted[h]->blockInfo=r->blockInfo;
             }
-
-            if(stake * 100 / mf->full_stake_committe > QUORUM)
-            {
-                if(h==winner)
-                {
-                    accepted[h]->agg_sig.add(r->sig);
-                    accepted[h]->node_validators.insert(n);
-                }
-            }
-            else
-            {
-                    accepted[h]->agg_sig.add(r->sig);
-                    accepted[h]->node_validators.insert(n);
-            }
+            accepted[h]->agg_sig.add(r->sig);
+            accepted[h]->node_validators.insert(n);
 
         }
         // Эквивокация детектится ТОЛЬКО внутри одной мапы (acc/dbl).
@@ -180,13 +173,13 @@ namespace MsgData
         {
             MUTEX_INSPECTOR;
             Base::pack(o);
-            o<<round<<subblock<<accepted<<slash<<last<<offer_hash<<att_data_hash;
+            o<<round<<subblock<<accepted<<slash<<offer_hash<<att_data_hash;
         }
         void unpack(inBuffer& o) final
         {
             MUTEX_INSPECTOR;
             Base::unpack(o);
-            o>>round>>subblock>>accepted>>slash>>last>>offer_hash>>att_data_hash;
+            o>>round>>subblock>>accepted>>slash>>offer_hash>>att_data_hash;
         }
         void update(Blake2bHasher& h) const
         {
@@ -194,7 +187,6 @@ namespace MsgData
             h.update(att_data_hash.container);
             h.update(std::to_string(round));
             h.update(std::to_string(subblock));
-            h.update(std::to_string(last));
             for(auto& z: accepted)
             {
                 h.update(z.first.container);
@@ -214,9 +206,6 @@ namespace MsgData
         static Base* construct() { return new Round(); }
 
         std::map<int,REF_getter<SubBlock>> subblocks;
-        /// true — субблоков больше не будет: лидер вышел за половину слота либо пул пуст.
-        /// Клиент, увидев finished, понимает, что можно переходить к финализации.
-        bool finished=false;
         NODE_id leader;
         TIME_mks round_timestamp;
 
@@ -239,13 +228,13 @@ namespace MsgData
         {
             MUTEX_INSPECTOR;
             Base::pack(o);
-            o<<subblocks<<finished<<leader<<round_timestamp;
+            o<<subblocks<<leader<<round_timestamp;
         }
         void unpack(inBuffer& o) final
         {
             MUTEX_INSPECTOR;
             Base::unpack(o);
-            o>>subblocks>>finished>>leader>>round_timestamp;
+            o>>subblocks>>leader>>round_timestamp;
         }
         void update(Blake2bHasher& h) const
         {
@@ -253,7 +242,6 @@ namespace MsgData
             {
                 z.second->update(h);
             }
-            h.update(std::to_string(finished));
             h.update(leader.container);
             h.update(round_timestamp.str());
         }
@@ -267,6 +255,7 @@ namespace MsgData
         static Base* construct() { return new BlockStatusREQ(); }
 
         REF_getter<MsgData::HeartBeatREQ> hb;
+        bool is_finished=false;
         std::map<int, REF_getter<Round>> rounds;
 
         void update(Blake2bHasher& h) const
@@ -276,18 +265,19 @@ namespace MsgData
                 z.second->update(h);
             }
             hb->update(h);
+            h.update(std::to_string(is_finished));
         }
         void pack(outBuffer& b) const final
         {
             MUTEX_INSPECTOR;
             Base::pack(b);
-            b<<hb<<rounds;
+            b<<hb<<rounds<<is_finished;
         }
         void unpack(inBuffer& b) final
         {
             MUTEX_INSPECTOR;
             Base::unpack(b);
-            b>>hb>>rounds;
+            b>>hb>>rounds>>is_finished;
         }
     };
 }
