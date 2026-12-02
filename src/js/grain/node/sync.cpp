@@ -239,7 +239,7 @@ bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
         {
             prev_block=new_pb;
             l_blocks.clear();
-            block_meta_full.clear();
+            block_meta.clear();
             logNode("sync: done epoch=%lld root=%s",
                     (long long)prev_block->blockInfo->heart_beat->new_epoch,
                     prev_root_hash_Z().str().c_str());
