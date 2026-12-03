@@ -1758,7 +1758,7 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
                 (long long)(gas_per_token_base * (100 - priority) / 100),
                 (long long)t.gasUsed, (int)t.roll->size(), (long long)t.gasUsed,
                 (long long)spent,
-                (long long)bal0, (long long)bal1, msg.c_str());
+                bal0.toInt64(), bal1.toInt64(), msg.c_str());
 #endif
                 return msg;
     };
@@ -1813,7 +1813,7 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
             (long long)(gas_per_token_base * (100 - priority) / 100),
             (long long)(t.gasUsed - db_dump.size()), (int)db_dump.size(), (long long)t.gasUsed,
             (long long)spent, (long long)(value - t.value),
-            (long long)bal0, (long long)bal1);
+            bal0.toInt64(), bal1.toInt64());
 #endif
     return std::nullopt;
 }
