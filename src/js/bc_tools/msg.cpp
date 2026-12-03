@@ -64,7 +64,8 @@ const char *msgName(int id)
     case msgid::GetGranuleRSP: return "GetGranuleRSP";    
     case msgid::UnlockRoundREQ: return "UnlockRoundREQ";
     case msgid::BlockStatusREQ: return "BlockStatusREQ";
-    case msgid::SubBlock: return "SubBlock";
+    case msgid::SubblockAccepted: return "SubblockAccepted";
+    case msgid::SubblockSlashed: return "SubblockSlashed";
     case msgid::Round: return "Round";
     case msgid::Slash: return "Slash";
     default:

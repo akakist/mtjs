@@ -57,31 +57,43 @@ namespace MsgData
     /// результат с сожжённым стейком эквивокаторов; кворум >67% всего стейка, слэшнутых не считаем).
     /// Лидер здесь не решает: он только собирает и рассылает агрегаты подписей.
 
-    struct SubBlock: public Base
+    /// Общие поля любого субблока — один переход цепочки раунда.
+    struct SubblockBase: public Base
     {
-        SubBlock():Base(msgid::SubBlock) {}
-        static Base* construct() { return new SubBlock(); }
+        SubblockBase(int type):Base(type) {}
         int round=0;
-        int subblock=0;
-        THASH_id offer_hash;
-        THASH_id att_data_hash;
-        
-        std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>> accepted;
-        std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>> slash;
-        // THASH_id result_root_hash;
-        // THASH_id att_hash;
-        void add_slashed(const REF_getter<MsgData::ValidateBlockRSP> &r,  const NODE_id& n)
-        {
-            auto h=r->blockInfo->getHash();
-            if(!slash.count(h))
-            {
-                slash[h]=new MsgData::BlockAcceptedREQ;
-                slash[h]->blockInfo=r->blockInfo;
+        int subblock=0;          // индекс в цепочке раунда
+        THASH_id offer_hash;     // оффер (accept); для слэша пуст
+        THASH_id att_data_hash;  // диффы перехода
 
-            }
-            slash[h]->agg_sig.add(r->sig);
-            slash[h]->node_validators.insert(n);
+        void pack(outBuffer& o) const override
+        {
+            MUTEX_INSPECTOR;
+            Base::pack(o);
+            o<<round<<subblock<<offer_hash<<att_data_hash;
         }
+        void unpack(inBuffer& o) override
+        {
+            MUTEX_INSPECTOR;
+            Base::unpack(o);
+            o>>round>>subblock>>offer_hash>>att_data_hash;
+        }
+        void update(Blake2bHasher& h) const override
+        {
+            h.update(std::to_string(round));
+            h.update(std::to_string(subblock));
+            h.update(offer_hash.container);
+            h.update(att_data_hash.container);
+        }
+    };
+
+    /// Акцепт: оффер + агрегированные подписи по нему.
+    struct SubblockAccepted: public SubblockBase
+    {
+        SubblockAccepted():SubblockBase(msgid::SubblockAccepted) {}
+        static Base* construct() { return new SubblockAccepted(); }
+
+        std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>> accepted;
 
         void add_accepted(const REF_getter<MsgData::ValidateBlockRSP> &r,  const NODE_id& n, BlockMetaFull* mf)
         {
@@ -119,80 +131,80 @@ namespace MsgData
             }
             accepted[h]->agg_sig.add(r->sig);
             accepted[h]->node_validators.insert(n);
-
         }
-        // Эквивокация детектится ТОЛЬКО внутри одной мапы (acc/dbl).
-        // accept и slash — разные мапы, поэтому нода, подписавшая и A, и B,
-        // эквивокатором не считается.
-        // void add_accepted_generic(std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>>& acc,
-        //                           std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>>& dbl,
-        //                           const REF_getter<MsgData::ValidateBlockRSP> &r,
-        //                           const THASH_id& winner)
-        // {
-        //     auto h=r->blockInfo->getHash();
-        //     // кворум уже набран: принимаем только подписи победившего хеша
-        //     if(!winner.container.empty() && winner != h)
-        //         return;
-        //     // тот же BlockInfo — это дубль, а не эквивокация
-        //     auto it=acc.find(h);
-        //     if(it!=acc.end() && it->second.valid() && it->second->node_validators.count(r->node_validator))
-        //         return;
-        //     // нода уже подписала ДРУГОЙ BlockInfo в этой же мапе — эквивокация
-        //     for(auto & z: acc)
-        //         if(z.first!=h && z.second.valid() && z.second->node_validators.count(r->node_validator))
-        //         {
-        //             auto &d=dbl[h];
-        //             if(!d.valid())
-        //             {
-        //                 d=new MsgData::BlockAcceptedREQ();
-        //                 d->blockInfo=r->blockInfo;
-        //             }
-        //             if(d->node_validators.count(r->node_validator))
-        //                 return;   // дубль второй подписи
-        //             d->node_validators.insert(r->node_validator);
-        //             d->agg_sig.add(r->sig);
-        //             return;
-        //         }
-        //     auto & b=acc[h];
-        //     if(!b.valid())
-        //         b=new MsgData::BlockAcceptedREQ();
-        //     b->blockInfo=r->blockInfo;
-        //     b->node_validators.insert(r->node_validator);
-        //     b->agg_sig.add(r->sig);
-        // }
-        // void add_accepted_by_committe(const REF_getter<MsgData::ValidateBlockRSP> &r, const THASH_id& winner)
-        // {
-        //     add_accepted_generic(accepted_by_committe, double_signed_by_committe, r, winner);
-        // }
-        // void add_slash(const REF_getter<MsgData::ValidateBlockRSP> &r)
-        // {
-        //     add_accepted_generic(slash, double_signed_slash, r, THASH_id());
-        // }
 
-        void pack(outBuffer& o) const final
+        void pack(outBuffer& o) const override
         {
             MUTEX_INSPECTOR;
-            Base::pack(o);
-            o<<round<<subblock<<accepted<<slash<<offer_hash<<att_data_hash;
+            SubblockBase::pack(o);
+            o<<accepted;
         }
-        void unpack(inBuffer& o) final
+        void unpack(inBuffer& o) override
         {
             MUTEX_INSPECTOR;
-            Base::unpack(o);
-            o>>round>>subblock>>accepted>>slash>>offer_hash>>att_data_hash;
+            SubblockBase::unpack(o);
+            o>>accepted;
         }
-        void update(Blake2bHasher& h) const
+        void update(Blake2bHasher& h) const override
         {
-            h.update(offer_hash.container);
-            h.update(att_data_hash.container);
-            h.update(std::to_string(round));
-            h.update(std::to_string(subblock));
+            SubblockBase::update(h);
             for(auto& z: accepted)
             {
                 h.update(z.first.container);
                 z.second->update(h);
             }
-            for(auto& z: slash)
+        }
+    };
+
+    /// Слэш: доказательство (разные акцепты одной высоты) + подписи за слэш.
+    struct SubblockSlashed: public SubblockBase
+    {
+        SubblockSlashed():SubblockBase(msgid::SubblockSlashed) {}
+        static Base* construct() { return new SubblockSlashed(); }
+
+        /// Доказательство: конфликтующие акцепты одной высоты (лидер копирует их
+        /// из голосов accept-субблока). Ноды только проверяют evidence.
+        std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>> evidence;
+        /// Эквивокаторы — выводятся из evidence; лидер кладёт для быстрого доступа.
+        std::set<NODE_id> nodes;
+        /// Голоса за сам слэш-переход.
+        std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>> votes;
+
+        void add_slashed(const REF_getter<MsgData::ValidateBlockRSP> &r,  const NODE_id& n)
+        {
+            auto h=r->blockInfo->getHash();
+            if(!votes.count(h))
+            {
+                votes[h]=new MsgData::BlockAcceptedREQ;
+                votes[h]->blockInfo=r->blockInfo;
+            }
+            votes[h]->agg_sig.add(r->sig);
+            votes[h]->node_validators.insert(n);
+        }
+
+        void pack(outBuffer& o) const override
+        {
+            MUTEX_INSPECTOR;
+            SubblockBase::pack(o);
+            o<<evidence<<nodes<<votes;
+        }
+        void unpack(inBuffer& o) override
+        {
+            MUTEX_INSPECTOR;
+            SubblockBase::unpack(o);
+            o>>evidence>>nodes>>votes;
+        }
+        void update(Blake2bHasher& h) const override
+        {
+            SubblockBase::update(h);
+            for(auto& z: nodes)
+                h.update(z.container);
+            for(auto& z: evidence)
+            {
+                h.update(z.first.container);
+                z.second->update(h);
+            }
+            for(auto& z: votes)
             {
                 h.update(z.first.container);
                 z.second->update(h);
@@ -205,7 +217,7 @@ namespace MsgData
         Round():Base(msgid::Round) {}
         static Base* construct() { return new Round(); }
 
-        std::map<int,REF_getter<SubBlock>> subblocks;
+        std::map<int,REF_getter<Base>> subblocks;
         NODE_id leader;
         TIME_mks round_timestamp;
 
@@ -282,17 +294,6 @@ namespace MsgData
     };
 }
 
-inline outBuffer & operator<< (outBuffer& b,const REF_getter<MsgData::SubBlock> &s)
-{
-    b<<1; s->pack(b); return b;
-}
-inline inBuffer & operator>> (inBuffer& b, REF_getter<MsgData::SubBlock> &s)
-{
-    auto ver=b.get_PN();
-    if(!s.valid()) s=new MsgData::SubBlock();
-    s->unpack2(b);
-    return b;
-}
 inline outBuffer & operator<< (outBuffer& b,const REF_getter<MsgData::Round> &s)
 {
     b<<1; s->pack(b); return b;
