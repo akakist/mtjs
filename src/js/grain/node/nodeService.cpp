@@ -1240,9 +1240,17 @@ bool Node::Service::on_GetHashedDataRSP(const bcEvent::GetHashedDataRSP *r)
 namespace
 {
 /// есть ли уже подпись ноды в субблоке (в любой из групп)
-bool subblock_signed_by(const REF_getter<MsgData::SubBlock>& s, const NODE_id& n)
+bool subblock_signed_by(const REF_getter<MsgData::Base>& s, const NODE_id& n)
 {
-    for(auto& a: s->accepted)
+    if(auto* sl=dynamic_cast<MsgData::SubblockSlashed*>(s.get()))
+    {
+        for(auto& a: sl->votes)
+            return a.second->node_validators.count(n);
+        return false;
+    }
+    auto* sb=dynamic_cast<MsgData::SubblockAccepted*>(s.get());
+    if(!sb) return false;
+    for(auto& a: sb->accepted)
     {
         return a.second->node_validators.count(n);
     }
@@ -1395,9 +1403,9 @@ void Node::Service::broadcastCurrentBlockStatus(bool round_finished)
             data_cache_add(oh, offer.get());
             broadcast_MsgEvent_via_broadcaster(offer.get(), mf->tree_all_nodes);
 
-            REF_getter<MsgData::SubBlock> sb=new MsgData::SubBlock;
+            REF_getter<MsgData::SubblockAccepted> sb=new MsgData::SubblockAccepted;
             sb->offer_hash=oh;
-            round->subblocks[round->subblocks.size()]=sb;
+            round->subblocks[round->subblocks.size()]=sb.get();
             logNode("[blockstatus] offer %s txs=%zu subblocks=%zu",
                     sb->offer_hash.str().c_str(), offer->transaction_bodies.size(), round->subblocks.size());
         }
@@ -1405,6 +1413,40 @@ void Node::Service::broadcastCurrentBlockStatus(bool round_finished)
         {
             // новых tx нет, но субблоки уже были — закрываем блок
             round_finished=true;
+        }
+    }
+
+    // Эквивокация в accept-субблоке -> отдельный слэш-субблок следующим индексом.
+    // Создаёт ТОЛЬКО лидер (он видит все голоса); ноды проверяют evidence.
+    {
+        bool have_slash=false;
+        for(auto& z: round->subblocks)
+            if(dynamic_cast<MsgData::SubblockSlashed*>(z.second.get()))
+                have_slash=true;
+        if(!have_slash && !round->subblocks.empty())
+        {
+            auto& last=round->subblocks.rbegin()->second;
+            if(auto* acc=dynamic_cast<MsgData::SubblockAccepted*>(last.get()))
+            {
+                std::map<NODE_id,int> cnt;
+                for(auto& z: acc->accepted)
+                    for(auto& n: z.second->node_validators)
+                        if(mf->isMemberCommitte(n))
+                            cnt[n]++;
+                std::set<NODE_id> slashed;
+                for(auto& z: cnt)
+                    if(z.second>1)
+                        slashed.insert(z.first);
+                if(!slashed.empty())
+                {
+                    MsgData::SubblockSlashed* sl=new MsgData::SubblockSlashed;
+                    sl->evidence=acc->accepted;
+                    sl->nodes=slashed;
+                    round->subblocks[round->subblocks.size()]=sl;
+                    logNode("[blockstatus] round %d: эквивокация %zu -> слэш-субблок %zu",
+                            mf->round, slashed.size(), round->subblocks.size()-1);
+                }
+            }
         }
     }
 
@@ -1422,9 +1464,9 @@ void Node::Service::broadcastCurrentBlockStatus(bool round_finished)
         data_cache_add(fh, foff.get());
         broadcast_MsgEvent_via_broadcaster(foff.get(), mf->tree_all_nodes);
 
-        REF_getter<MsgData::SubBlock> fb=new MsgData::SubBlock;
+        REF_getter<MsgData::SubblockAccepted> fb=new MsgData::SubblockAccepted;
         fb->offer_hash=fh;
-        round->subblocks[round->subblocks.size()]=fb;
+        round->subblocks[round->subblocks.size()]=fb.get();
         logNode("[blockstatus] round %d: финальный (пустой) субблок %s", mf->round, fh.str().c_str());
     }
 
@@ -1608,8 +1650,7 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
         if (!st.valid()) 
             throw CommonError("if (!st.valid()) ");
         st->tx_count++;
-        if(this_node_name.container=="n0")
-            logNode("state: tx_count %lld",st->tx_count);
+        logNode("tx_count %lld",st->tx_count);
     }
     // ▲▲▲    
     int64_t gasLimitTokens = 0, priority = 0, value = 0;
