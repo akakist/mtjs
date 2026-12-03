@@ -223,8 +223,8 @@ std::vector<REF_getter<MsgData::TX>> Node::Service::collectTx()
             }
         }
     }
-    logNode("collectTransactions: collected %zu (from %zu)",
-            out.size(), transaction_pool_of_leader.size());
+    DBG(logNode("collectTransactions: collected %zu (from %zu)",
+            out.size(), transaction_pool_of_leader.size());)
     return out;
 }
 
@@ -881,7 +881,17 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
         if (!u.valid()) { logNode("execute_block: nonce bump: address not found"); continue; }
         u->incNonce();
     }
-    calc_fee_rewards_nodes(b, lc);
+    {
+        auto& bt=l_blocks[prev_root_hash_Z()];
+        bt.pending_fees+=i128(b.node_rewards);
+        if(txs->transaction_bodies.empty())
+        {
+            // Финальный (пустой) субблок: раздаём накопленные за блок комиссии
+            // нодам один раз (а не на каждом accept — там были разные округления).
+            calc_fee_rewards_nodes(b, lc, bt.pending_fees);
+            bt.pending_fees=i128(0);
+        }
+    }
     // Отключаем ноды, не ответившие на прошлый блок (missed_rounds > missed_rounds_max).
     // Детерминировано: тот же вход prev_block->node_validators на всех нодах.
     // Вызов ДО финального merkle, чтобы enabled/missed_rounds попали в root-хеш блока.
@@ -900,7 +910,7 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
     return rh;
 }
 
-void Node::Service::calc_fee_rewards_nodes(b_params &b, const REF_getter<MsgData::HeartBeatREQ> &lc)
+void Node::Service::calc_fee_rewards_nodes(b_params &b, const REF_getter<MsgData::HeartBeatREQ> &lc, i128 total_fees)
 {
     MUTEX_INSPECTOR;
 
@@ -925,7 +935,7 @@ void Node::Service::calc_fee_rewards_nodes(b_params &b, const REF_getter<MsgData
             if(!n.valid())
                 throw CommonError("if(!n.valid())00@@");
 
-            auto portion=n->get_full_stake()*b.node_rewards/total_staked;
+            auto portion=n->get_full_stake()*total_fees/total_staked;
             auto u = cells::getAddressStateNoCreate(root.get(), db_state.get(),n->get_owner(), NULL, b.blockStatusREQ->hb->block_timestamp);
             if (u.valid()) {
                 {
@@ -943,7 +953,7 @@ void Node::Service::calc_fee_rewards_nodes(b_params &b, const REF_getter<MsgData
     }
 
 
-    b.emit_block_cmd("total_fee", EmitObj().s("fee", std::to_string(b.node_rewards)).pack());
+    b.emit_block_cmd("total_fee", EmitObj().s("fee", total_fees.str()).pack());
 
 }
 
@@ -1650,7 +1660,7 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
         if (!st.valid()) 
             throw CommonError("if (!st.valid()) ");
         st->tx_count++;
-        logNode("tx_count %lld",st->tx_count);
+        DBG(logNode("tx_count %lld",st->tx_count);)
     }
     // ▲▲▲    
     int64_t gasLimitTokens = 0, priority = 0, value = 0;
