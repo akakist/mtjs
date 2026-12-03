@@ -184,6 +184,12 @@ namespace Node
         {
 
             std::set<THASH_id> sent_tx;
+            /// Хеши субблоков, чьи подписи уже проверены в этом блоке.
+            /// Пока субблок добирает голоса, хеш меняется -> перепроверяем.
+            std::set<THASH_id> verified_subblocks;
+            /// Накопленные за блок комиссии: снимаем с юзеров в субблоках,
+            /// раздаём нодам один раз в финальном (пустом) субблоке.
+            i128 pending_fees=i128(0);
             // Дампов на субблоки больше нет: диффы живут в attachment_data
             // (получаются по офферу -> BlockInfo -> att_data_hash), а свёртка
             // пишется сразу в db_to_save_Z
@@ -387,7 +393,7 @@ namespace Node
         /// Детерминированный слэш: проверить эвиденс двойной подписи и сжечь стейк.
 
 
-        void calc_fee_rewards_nodes(b_params& t, const REF_getter<MsgData::HeartBeatREQ> &lc);
+        void calc_fee_rewards_nodes(b_params& t, const REF_getter<MsgData::HeartBeatREQ> &lc, i128 total_fees);
 
         bool verify_block_all(const REF_getter<MsgData::BlockAcceptedREQ>& lc);
 
