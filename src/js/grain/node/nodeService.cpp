@@ -95,7 +95,7 @@ bool Node::Service::on_startService(const systemEvent::startService *)
         for (auto& z : http_granule_addr_)
             sendEvent(ServiceEnum::HTTP, new httpEvent::DoListen(z, sec, this));
         sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(TIMER_STALE_CLEANUP, NULL, NULL, 60.,(route_t) this));
-        sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(TIMER_BLOCK_STATUS, NULL, NULL, 0.5, this));
+        sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(TIMER_BLOCK_STATUS, NULL, NULL, 0.2, this));
         prev_block=load_last_block(db_state.get());
         // block_lock=load_signed_block(db_state.get());   // legacy-ключ
         // loadCliVote();                                   // голоса cli (приоритетнее)
@@ -1413,6 +1413,7 @@ void Node::Service::broadcastCurrentBlockStatus(bool round_finished)
             data_cache_add(oh, offer.get());
             broadcast_MsgEvent_via_broadcaster(offer.get(), mf->tree_all_nodes);
 
+            bt.block_status->batch_hash=oh;   // пока один батч: оффер блока = батч
             REF_getter<MsgData::SubblockAccepted> sb=new MsgData::SubblockAccepted;
             sb->offer_hash=oh;
             round->subblocks[round->subblocks.size()]=sb.get();

@@ -268,6 +268,8 @@ namespace MsgData
 
         REF_getter<MsgData::HeartBeatREQ> hb;
         bool is_finished=false;
+        /// Хеш батча tx этого блока (пока один; позже — массив).
+        THASH_id batch_hash;
         std::map<int, REF_getter<Round>> rounds;
 
         void update(Blake2bHasher& h) const
@@ -277,19 +279,20 @@ namespace MsgData
                 z.second->update(h);
             }
             hb->update(h);
+            h.update(batch_hash.container);
             h.update(std::to_string(is_finished));
         }
         void pack(outBuffer& b) const final
         {
             MUTEX_INSPECTOR;
             Base::pack(b);
-            b<<hb<<rounds<<is_finished;
+            b<<hb<<batch_hash<<rounds<<is_finished;
         }
         void unpack(inBuffer& b) final
         {
             MUTEX_INSPECTOR;
             Base::unpack(b);
-            b>>hb>>rounds>>is_finished;
+            b>>hb>>batch_hash>>rounds>>is_finished;
         }
     };
 }
