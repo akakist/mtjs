@@ -89,4 +89,5 @@ MsgFactory::MsgFactory()
     // registerMsg(msgid::SubblockSlashed, MsgData::SubblockSlashed::construct);
     registerMsg(msgid::Round, MsgData::Round::construct);
     registerMsg(msgid::BlockInfo, MsgData::BlockInfo::construct);
+    registerMsg(msgid::Integer, MsgData::Integer::construct);
 }

@@ -233,7 +233,7 @@ namespace Node
 
 
 
-        void do_request_for_transactions(MsgData::HeartBeatREQ* hb, const REF_getter<BlockMetaFull>& meta);
+        // void do_request_for_transactions(MsgData::HeartBeatREQ* hb, const REF_getter<BlockMetaFull>& meta);
 
         // struct client_leader_info
         // {
@@ -336,7 +336,7 @@ namespace Node
         /// Раунд завершён (finished) и все субблоки собраны: слить их дампы в один
         /// батч (поздние гранулы перезаписывают ранние) и сбросить в базу как в BlockStore.
         void finalize_round(int round, const route_t& route,
-                                      const REF_getter<MsgData::attachment_data>& att, const REF_getter<MsgData::BlockAcceptedREQ>& cert);
+                                      const REF_getter<MsgData::attachment_data>& att, const REF_getter<MsgData::BlockAcceptedREQ>& ba);
         
         std::map<THASH_id/* block */,std::map<int, REF_getter<BlockMetaFull>> >block_meta;
                                     
@@ -497,10 +497,10 @@ namespace Node
         bool verify_round_sigs(int round, const route_t& route, const REF_getter<MsgData::Round>& b,
                                const REF_getter<BlockMetaFull>& mf);
 
-        Node::subblock_rc subblock_process(int round, const route_t& route,
+        void subblock_process(int round, const route_t& route,
                                const REF_getter<BlockMetaFull>& mf,
                                REF_getter<MsgData::attachment_data>& att,
-                               REF_getter<MsgData::BlockAcceptedREQ>& last_cert,
+                            //    REF_getter<MsgData::BlockAcceptedREQ>& last_cert,
                                const THASH_id& expected_prev,
                                 const REF_getter<MsgData::HeartBeatREQ>& hb, bool is_finished, REF_getter<MsgData::Round>& rnd);
 

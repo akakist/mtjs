@@ -41,6 +41,8 @@ namespace MsgData
     struct Integer: public Base
     {
         Integer(int64_t v):Base(msgid::Integer),value(v) {}
+        Integer():Base(msgid::Integer),value(0) {}
+        static Base* construct() { return new Integer(); }
         int64_t value;
         void pack(outBuffer& o){
             o<<value;

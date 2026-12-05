@@ -756,7 +756,7 @@ bool Node::Service::RequestIncoming(const httpEvent::RequestIncoming* e)
     rsp.make_response(R"({"error":"not found"})");
     return true;
 }
-
+#ifdef KALL
 void Node::Service::do_request_for_transactions(MsgData::HeartBeatREQ* hb, const REF_getter<BlockMetaFull>& meta)
 {
     MUTEX_INSPECTOR;
@@ -773,7 +773,7 @@ void Node::Service::do_request_for_transactions(MsgData::HeartBeatREQ* hb, const
     auto &bt = l_blocks[prev_root_hash_Z()];
     broadcast_MsgEvent_via_broadcaster(rt.get(), meta->tree_all_nodes);
 }
-
+#endif
 THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::HeartBeatREQ> &lc, MsgData::ValidateBlockREQ* txs)
 {
     MUTEX_INSPECTOR;
@@ -1268,7 +1268,7 @@ bool round_signed_by(const REF_getter<MsgData::Round>& s, const NODE_id& n)
 }
 }
 void Node::Service::finalize_round(int round, const route_t& route,
-                                  const REF_getter<MsgData::attachment_data>& att, const REF_getter<MsgData::BlockAcceptedREQ>& cert)
+                                  const REF_getter<MsgData::attachment_data>& att, const REF_getter<MsgData::BlockAcceptedREQ>& ba)
 {
     MUTEX_INSPECTOR;
     auto& bt=l_blocks[prev_root_hash_Z()];
@@ -1277,8 +1277,8 @@ void Node::Service::finalize_round(int round, const route_t& route,
     auto rit=bt.block_status->rounds.find(round);
     if(rit==bt.block_status->rounds.end())
         throw CommonError("finalize_round: round=%d not found", round);
-    if(!cert.valid() || !cert->blockInfo.valid())
-        throw CommonError("finalize_round: no cert/blockInfo (round=%d) @#454", round);
+    // if(!cert.valid() || !cert->blockInfo.valid())
+    //     throw CommonError("finalize_round: no cert/blockInfo (round=%d) @#454", round);
     auto& rd=rit->second;
     // if(!rd->subblocks.eback()->last)
     // {
@@ -1353,15 +1353,15 @@ void Node::Service::finalize_round(int round, const route_t& route,
     const THASH_id rh=proceed_merkle_on_transaction_pool_hashers(root,fin);
     db_to_save_Z.add(fin);
 
-    if(rh!=cert->blockInfo->new_root_hash1)
+    if(rh!=ba->blockInfo->new_root_hash1)
     {
         db_to_save_Z.clear();
         throw CommonError("finalize_round: local root %s != block %s (round=%d, нужен sync)",
-                          rh.str().c_str(),cert->blockInfo->new_root_hash1.str().c_str(),round);
+                          rh.str().c_str(),ba->blockInfo->new_root_hash1.str().c_str(),round);
     }
 
 
-    commitFinalBlock(cert, att);
+    commitFinalBlock(ba, att);
 }
 
 

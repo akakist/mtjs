@@ -68,6 +68,7 @@ const char *msgName(int id)
     // case msgid::SubblockSlashed: return "SubblockSlashed";
     case msgid::Round: return "Round";
     case msgid::Slash: return "Slash";
+    case msgid::Integer: return "Integer";
     default:
         return "unknown";
     }

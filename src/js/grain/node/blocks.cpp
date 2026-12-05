@@ -28,6 +28,7 @@ namespace
 /// стейк ноды из меты; false — ноды нет в enabled-составе
 bool subblock_take_stake(const REF_getter<BlockMetaFull>& mf, const NODE_id& n, i128& stake)
 {
+    MUTEX_INSPECTOR;
     auto it=mf->prev_stakes.find(n);
     if(it==mf->prev_stakes.end())
         return false;
@@ -206,13 +207,14 @@ std::vector<std::string> Node::Service::dl_sources(const REF_getter<MsgData::Bas
 //     BlockStatusREQ(bt.block_status.get(), this_node_name, route, nullptr);
 // }
 
-Node::subblock_rc Node::Service::subblock_process(int round, const route_t& route,
+void Node::Service::subblock_process(int round, const route_t& route,
                                const REF_getter<BlockMetaFull>& mf,
                                REF_getter<MsgData::attachment_data>& att,
-                               REF_getter<MsgData::BlockAcceptedREQ>& last_cert,
+                            //    REF_getter<MsgData::BlockAcceptedREQ>& last_cert,
                                const THASH_id& expected_prev,
                                 const REF_getter<MsgData::HeartBeatREQ>& hb, bool is_finished, REF_getter<MsgData::Round>& rnd)
 {
+    MUTEX_INSPECTOR;
     // Слэш — отдельный субблок цепочки; у него свой переход и своё доказательство.
     // if(auto* sl = dynamic_cast<MsgData::SubblockSlashed*>(b.get()))
     //     return subblock_process_slash(round, subblock, route, b, sl, mf, atts, last_cert, expected_prev, hb);
@@ -233,15 +235,25 @@ Node::subblock_rc Node::Service::subblock_process(int round, const route_t& rout
         // Оффер обычно уже в кеше (бродкаст). Если нет — тянем и вернёмся сюда же.
         auto key= "lock-process"+prev_root_hash_Z().container+"/"+std::to_string(round);
         auto hkey=blake2b_hash(key);
+#ifdef KALL        
         async_dl(rnd->offer_hash, mf->leader_ip, [this,route,hkey,hb,rnd, round](bool){
                     if(!data_cache_get(hkey).valid())
                     {
-                        DBG(logNode("process_offer: оффер %s", sb->offer_hash.str().c_str());)
+                        DBG(logNode("process_offer: оффер %s", rnd->offer_hash.str().c_str());)
                         process_offer(rnd->offer_hash, rnd, route, round, hb);
                         data_cache_add(hkey,new MsgData::Integer(1));
                     }
                 });
-        return SUB_WAIT;    // исполнение изменило состояние — ждём следующий статус
+#else                
+                    if(!data_cache_get(hkey).valid())
+                    {
+                        DBG(logNode("process_offer: оффер %s", rnd->offer_hash.str().c_str());)
+                        process_offer(rnd->offer_hash, rnd, route, round, hb);
+                        data_cache_add(hkey,new MsgData::Integer(1));
+                    }
+                
+#endif                
+        return; 
     }
 
     i128 maxstake_committe=i128(0);
@@ -275,7 +287,7 @@ Node::subblock_rc Node::Service::subblock_process(int round, const route_t& rout
     bool quorum_all=(maxstake_all*100)/mf->full_stake_all > QUORUM;
 
     // Комитет и сеть должны сойтись на одном хеше.
-    if(winner_commitee!=winner_all)
+    if(quorum_all && winner_commitee!=winner_all)
         throw CommonError("subblock_process: winner_commitee %s != winner_all %s (offer=%s round=%d)",
                           winner_commitee.str().c_str(), winner_all.str().c_str(),
                           rnd->offer_hash.str().c_str(), round);
@@ -289,6 +301,8 @@ Node::subblock_rc Node::Service::subblock_process(int round, const route_t& rout
         if(!this_cert->blockInfo.valid())
             throw CommonError("subblock_process: accepted cert without blockInfo @#452");
         att=att_from_cache(this_cert->blockInfo->att_data_hash);
+        finalize_round(round,route,att,this_cert);
+        return;
     }
 
     if(quorum_committe)
@@ -301,6 +315,7 @@ Node::subblock_rc Node::Service::subblock_process(int round, const route_t& rout
             DBG(logNode("subblock_process: before apply_diffs: attdata '%s'",ba->blockInfo->att_data_hash.str().c_str());)
             auto key= "lock-apply-diffs"+prev_root_hash_Z().container+"/"+std::to_string(round);
             auto hkey=blake2b_hash(key);
+#ifdef KALL            
             async_dl({ba->blockInfo->att_data_hash}, mf->leader_ip, [this,route,round,hkey,ba,rnd](bool){
                 if(!data_cache_get(hkey,true).valid())
                 {
@@ -309,21 +324,29 @@ Node::subblock_rc Node::Service::subblock_process(int round, const route_t& rout
                     data_cache_add(hkey,new MsgData::Integer(1),true);
                 }
             });
-            return SUB_WAIT;
+#else
+                if(!data_cache_get(hkey,true).valid())
+                {
+                    DBG(logNode("subblock_process: apply_diffs");)
+                    apply_diffs(ba->blockInfo->att_data_hash, route, round,  ba->blockInfo);
+                    data_cache_add(hkey,new MsgData::Integer(1),true);
+                }
+#endif            
+            return;
         }
     }
 
     // Жёсткая сцепка: серт этого субблока должен ссылаться на ожидаемый корень.
-    if(this_cert.valid() && this_cert->blockInfo->prev_root != expected_prev)
-        throw CommonError("subblock_process: prev_root mismatch round=%d expected=%s got=%s",
-                          round, expected_prev.str().c_str(),
-                          this_cert->blockInfo->prev_root.str().c_str());
+    // if(this_cert.valid() && this_cert->blockInfo->prev_root != expected_prev)
+    //     throw CommonError("subblock_process: prev_root mismatch round=%d expected=%s got=%s",
+    //                       round, expected_prev.str().c_str(),
+    //                       this_cert->blockInfo->prev_root.str().c_str());
 
-    if(!this_cert.valid())
-        return SUB_WAIT;        // кворума нет — ждём голоса
+    // if(!this_cert.valid())
+    //     return SUB_WAIT;        // кворума нет — ждём голоса
 
-    last_cert=this_cert;
-    return SUB_NEXT;
+    // last_cert=this_cert;
+    return;
 }
 #ifdef KALL
 Node::subblock_rc Node::Service::subblock_process_slash(int round, int subblock, const route_t& route,
@@ -399,6 +422,7 @@ Node::subblock_rc Node::Service::subblock_process_slash(int round, int subblock,
 bool Node::Service::verify_round_sigs(int round, const route_t& route, const REF_getter<MsgData::Round>& b,
                                const REF_getter<BlockMetaFull>& mf)
 {
+    MUTEX_INSPECTOR;
     (void)round; (void)route;
     // Кэш проверенных субблоков этого блока. Ключ — хеш содержимого:
     // пока субблок добирает голоса, хеш меняется -> перепроверяем.
@@ -561,38 +585,38 @@ bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_
                             rnd->offer_hash.str().c_str());
                 return true;
             }
-            auto rc=subblock_process(mf->round,route,mf,att,last_cert,expected_prev,e->hb, is_finished,round_it->second);
+            subblock_process(mf->round,route,mf,att,expected_prev,e->hb, is_finished,round_it->second);
         // subblock_rc subblock_process(int round,  const route_t& route,
         //                      const REF_getter<MsgData::Base>& b,
         //                      const REF_getter<BlockMetaFull>& mf,
         //                      std::vector<REF_getter<MsgData::attachment_data>>& atts,
         //                      REF_getter<MsgData::BlockAcceptedREQ>& last_cert,const THASH_id& expected_prev, const REF_getter<MsgData::HeartBeatREQ>& hb, bool is_finished, REF_getter<MsgData::Round>& rnd);
 
-            switch(rc)
-            {
-            case SUB_WAIT:
-                DBG(logNode("[bss] r=%d sb=%d rc=WAIT fin=%d cert=%d", mf->round, kv.first, (int)is_finished, (int)last_cert.valid());)
-                return true;                 // не устоялся — ждём следующий статус
-            case SUB_NEXT:
-                DBG(logNode("[bss] r=%d sb=%d rc=NEXT cert=%d", mf->round, kv.first, (int)last_cert.valid());)
-                if(last_cert.valid() && last_cert->blockInfo.valid())
-                    expected_prev=last_cert->blockInfo->new_root_hash1;
-                // continue;                    // устоялся, идём к следующему
-            default: ;
-                // continue;
-            }
+            // switch(rc)
+            // {
+            // case SUB_WAIT:
+            //     // DBG(logNode("[bss] r=%d sb=%d rc=WAIT fin=%d cert=%d", mf->round, kv.first, (int)is_finished, (int)last_cert.valid());)
+            //     return true;                 // не устоялся — ждём следующий статус
+            // case SUB_NEXT:
+            //     DBG(logNode("[bss] r=%d rc=NEXT cert=%d", mf->round,  (int)last_cert.valid());)
+            //     if(last_cert.valid() && last_cert->blockInfo.valid())
+            //         expected_prev=last_cert->blockInfo->new_root_hash1;
+            //     // continue;                    // устоялся, идём к следующему
+            // default: ;
+            //     // continue;
+            // }
         }
         // Все субблоки устоялись. Если лидер закрыл раунд (is_finished) —
         // финализируем по серту последнего субблока.
-        if(is_finished && last_cert.valid())
-        {
-            DBG(logNode("[bss] r=%d FINALIZE", mf->round);)
-            finalize_round(mf->round,route,att,last_cert);
-        }
-        else
-        {
-            DBG(logNode("[bss] r=%d no-finalize fin=%d cert=%d subs=%zu", mf->round, (int)is_finished, (int)last_cert.valid(), round_it->second->subblocks.size());)
-        }
+        // if(is_finished && last_cert.valid())
+        // {
+        //     DBG(logNode("[bss] r=%d FINALIZE", mf->round);)
+        //     finalize_round(mf->round,route,att,last_cert);
+        // }
+        // else
+        // {
+        //     DBG(logNode("[bss] r=%d no-finalize fin=%d cert=%d", mf->round, (int)is_finished, (int)last_cert.valid());)
+        // }
     }
     return true;
 }
@@ -600,6 +624,8 @@ bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_
 void Node::Service::process_offer(const THASH_id & offer, const REF_getter<MsgData::Round>& status, const route_t &route, 
     int round, const REF_getter<MsgData::HeartBeatREQ>&  hb)
 {
+    MUTEX_INSPECTOR;
+
     auto prev_root_hash=prev_root_hash_Z();
     b_params b;
     b.meta=getMetaFull();

@@ -96,8 +96,8 @@ namespace msgid
         BlockStatusREQ=47,
         SubBlock=48,
         Round=49,
-        Slash,
-        Integer,
+        Slash=50,
+        Integer=51,
         // SubblockAccepted=52,
         // SubblockSlashed=53,
     };

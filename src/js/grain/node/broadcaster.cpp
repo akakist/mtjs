@@ -8,7 +8,7 @@
 void Node::Service::broadcast_MsgEvent_via_broadcaster(const REF_getter<MsgData::Base>& b,  const TreeNode &tree)
 {
     MUTEX_INSPECTOR;
-
+    logNode("broadcast_MsgEvent_via_broadcaster: %s",msgName(b->type));
     std::string msg;
     if(b.valid())
         msg=b->getBuffer();
