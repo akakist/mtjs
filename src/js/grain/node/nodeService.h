@@ -186,7 +186,7 @@ namespace Node
             std::set<THASH_id> sent_tx;
             /// Хеши субблоков, чьи подписи уже проверены в этом блоке.
             /// Пока субблок добирает голоса, хеш меняется -> перепроверяем.
-            std::set<THASH_id> verified_subblocks;
+            // std::set<THASH_id> verified_subblocks;
             /// Накопленные за блок комиссии: снимаем с юзеров в субблоках,
             /// раздаём нодам один раз в финальном (пустом) субблоке.
             i128 pending_fees=i128(0);
@@ -322,7 +322,7 @@ namespace Node
         // bool vote_once(const THASH_id& k, const REF_getter<MsgData::BlockInfo>& info);
 
         /// Откуда тянуть оффер/аттач: лидер первым, затем подписанты субблока.
-        std::vector<std::string> dl_sources(const REF_getter<MsgData::Base>& b, const REF_getter<BlockMetaFull>& mf);
+        // std::vector<std::string> dl_sources(const REF_getter<MsgData::Base>& b, const REF_getter<BlockMetaFull>& mf);
         // /// Колбэк async_dl: только будит идемпотентную обработку статуса (не мутирует состояние).
         // void wake_status(const route_t& route);
         /// Обработка одного субблока текущего статуса: проверка подписей, стадии
@@ -332,12 +332,14 @@ namespace Node
         // void process_status_subblock(const THASH_id& offer_hash, int round, const route_t& route, int attempt=1);
         /// Записать финальный блок в БД и переключить prev_block (общий хвост с BlockDBStore).
         void commitFinalBlock(const REF_getter<MsgData::BlockAcceptedREQ>& ba2,
-                                     const std::vector<REF_getter<MsgData::attachment_data>>& atts);
+                                     const REF_getter<MsgData::attachment_data>& atts);
         /// Раунд завершён (finished) и все субблоки собраны: слить их дампы в один
         /// батч (поздние гранулы перезаписывают ранние) и сбросить в базу как в BlockStore.
         void finalize_round(int round, const route_t& route,
-                            const std::vector<REF_getter<MsgData::attachment_data>>& atts, const REF_getter<MsgData::BlockAcceptedREQ>& cert);
+                                      const REF_getter<MsgData::attachment_data>& att, const REF_getter<MsgData::BlockAcceptedREQ>& cert);
+        
         std::map<THASH_id/* block */,std::map<int, REF_getter<BlockMetaFull>> >block_meta;
+                                    
         REF_getter<BlockMetaFull> getMetaFull(const THASH_id &meta_root_hash = THASH_id());
 
         THASH_id prev_root_hash_Z()
@@ -484,26 +486,34 @@ namespace Node
         // void resetBlockExpired(const NODE_id &n);
         // bool on_NodeNotResponded(const bcEvent::NodeNotRespondedREQ *e);
         void collect_granules_since_blocktimestamp(Cellable *c, IDatabase *db, TIME_mks block_timestamp, std::vector<std::pair<std::string,std::string>>&dbdump, int64_t& cnt, const route_t &route);
-        void process_offer(const THASH_id & offer, const REF_getter<MsgData::Base>& status, const route_t &route, int round, int subblock, const REF_getter<MsgData::HeartBeatREQ>& hb);
+        void process_offer(const THASH_id & offer, const REF_getter<MsgData::Round>& status, const route_t &route, 
+                    int round, const REF_getter<MsgData::HeartBeatREQ>&  hb);
         // std::map<THASH_id,REF_getter<MsgData::Base>> cache;
         
 
-        void apply_diffs(const THASH_id &att_hash, const route_t& route, int round, int subblock, const REF_getter<MsgData::BlockInfo>& b);
-        void apply_slash(const std::set<NODE_id>& nodes, const route_t& route, int round, int subblock, const THASH_id& prev_root);
+        void apply_diffs(const THASH_id &att_hash, const route_t& route, int round, const REF_getter<MsgData::BlockInfo>& b);
+        // void apply_slash(const std::set<NODE_id>& nodes, const route_t& route, int round, int subblock, const THASH_id& prev_root);
 
-        bool verify_subblock_sigs(int round, int subblock, const route_t& route, const REF_getter<MsgData::Base>& b,
+        bool verify_round_sigs(int round, const route_t& route, const REF_getter<MsgData::Round>& b,
                                const REF_getter<BlockMetaFull>& mf);
-        subblock_rc subblock_process(int round, int subblock, const route_t& route,
-                             const REF_getter<MsgData::Base>& b,
-                             const REF_getter<BlockMetaFull>& mf,
-                             std::vector<REF_getter<MsgData::attachment_data>>& atts,
-                             REF_getter<MsgData::BlockAcceptedREQ>& last_cert,const THASH_id& expected_prev, const REF_getter<MsgData::HeartBeatREQ>& hb, bool is_finished);
-        subblock_rc subblock_process_slash(int round, int subblock, const route_t& route,
-                             const REF_getter<MsgData::Base>& b,
-                             MsgData::SubblockSlashed* sl,
-                             const REF_getter<BlockMetaFull>& mf,
-                             std::vector<REF_getter<MsgData::attachment_data>>& atts,
-                             REF_getter<MsgData::BlockAcceptedREQ>& last_cert, const THASH_id& expected_prev, const REF_getter<MsgData::HeartBeatREQ>& hb);
+
+        Node::subblock_rc subblock_process(int round, const route_t& route,
+                               const REF_getter<BlockMetaFull>& mf,
+                               REF_getter<MsgData::attachment_data>& att,
+                               REF_getter<MsgData::BlockAcceptedREQ>& last_cert,
+                               const THASH_id& expected_prev,
+                                const REF_getter<MsgData::HeartBeatREQ>& hb, bool is_finished, REF_getter<MsgData::Round>& rnd);
+
+        // subblock_rc subblock_process(int round,  const route_t& route,
+        //                      const REF_getter<BlockMetaFull>& mf,
+        //                      const REF_getter<MsgData::attachment_data>& att,
+        //                      REF_getter<MsgData::BlockAcceptedREQ>& last_cert,const THASH_id& expected_prev, const REF_getter<MsgData::HeartBeatREQ>& hb, bool is_finished, REF_getter<MsgData::Round>& rnd);
+        // subblock_rc subblock_process_slash(int round, int subblock, const route_t& route,
+        //                      const REF_getter<MsgData::Base>& b,
+        //                      MsgData::SubblockSlashed* sl,
+        //                      const REF_getter<BlockMetaFull>& mf,
+        //                      std::vector<REF_getter<MsgData::attachment_data>>& atts,
+        //                      REF_getter<MsgData::BlockAcceptedREQ>& last_cert, const THASH_id& expected_prev, const REF_getter<MsgData::HeartBeatREQ>& hb);
 
 
     };

@@ -27,10 +27,10 @@ namespace MsgData
         NODE_id node_validator;
 
         int round;
-        int subblock;
+        // int subblock;
         /// куда лидеру положить голос: false — accept (состояние ДО слэша),
         /// true — slash (состояние ПОСЛЕ слэша).
-        bool slash=false;
+        // bool slash=false;
 
         void update(Blake2bHasher& h) const
         {
@@ -40,8 +40,8 @@ namespace MsgData
 
 
             h.update(std::to_string(round));
-            h.update(std::to_string(subblock));
-            h.update(slash ? "1" : "0");
+            // h.update(std::to_string(subblock));
+            // h.update(slash ? "1" : "0");
         }
         void pack(outBuffer& b) const final
         {
@@ -51,7 +51,8 @@ namespace MsgData
             b<<blockInfo;
             b<<sig;
             b<<node_validator;
-            b<<round<<subblock<<slash;
+            b<<round;
+            // <<subblock<<slash;
         }
         void unpack(inBuffer& b) final
         {
@@ -60,7 +61,8 @@ namespace MsgData
             b>>blockInfo;
             b>>sig;
             b>>node_validator;
-            b>>round>>subblock>>slash;
+            b>>round;
+            // >>subblock>>slash;
         }
         void sign(const blst_cpp::SecretKey &sk)
         {

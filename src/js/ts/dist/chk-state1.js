@@ -41,6 +41,7 @@ const pending = {};
 const recentBlocks = {};
 mtjs.tx_subscribe(node, (b) => {
     for (const h of b.tx_hashes) {
+        recentBlocks[h] = b;
         const p = pending[h];
         if (p) {
             delete pending[h];
@@ -48,9 +49,16 @@ mtjs.tx_subscribe(node, (b) => {
             p.resolve(b);
         }
     }
+    const ks = Object.keys(recentBlocks);
+    if (ks.length > 500)
+        delete recentBlocks[ks[0]];
 });
 function waitTx(h, to) {
-    if (recentBlocks[h]) { const b = recentBlocks[h]; delete recentBlocks[h]; return Promise.resolve(b); }
+    if (recentBlocks[h]) {
+        const b = recentBlocks[h];
+        delete recentBlocks[h];
+        return Promise.resolve(b);
+    }
     return new Promise((res, rej) => {
         const timer = setTimeout(() => { delete pending[h]; rej({ errcode: 1, errstr: "timeout" }); }, to * 1000);
         pending[h] = { resolve: res, reject: rej, timer };

@@ -1250,17 +1250,17 @@ bool Node::Service::on_GetHashedDataRSP(const bcEvent::GetHashedDataRSP *r)
 namespace
 {
 /// есть ли уже подпись ноды в субблоке (в любой из групп)
-bool subblock_signed_by(const REF_getter<MsgData::Base>& s, const NODE_id& n)
+bool round_signed_by(const REF_getter<MsgData::Round>& s, const NODE_id& n)
 {
-    if(auto* sl=dynamic_cast<MsgData::SubblockSlashed*>(s.get()))
-    {
-        for(auto& a: sl->votes)
-            return a.second->node_validators.count(n);
-        return false;
-    }
-    auto* sb=dynamic_cast<MsgData::SubblockAccepted*>(s.get());
-    if(!sb) return false;
-    for(auto& a: sb->accepted)
+    // if(auto* sl=dynamic_cast<MsgData::SubblockSlashed*>(s.get()))
+    // {
+    //     for(auto& a: sl->votes)
+    //         return a.second->node_validators.count(n);
+    //     return false;
+    // }
+    // auto* sb=dynamic_cast<MsgData::SubblockAccepted*>(s.get());
+    // if(!sb) return false;
+    for(auto& a: s->accepted)
     {
         return a.second->node_validators.count(n);
     }
@@ -1268,7 +1268,7 @@ bool subblock_signed_by(const REF_getter<MsgData::Base>& s, const NODE_id& n)
 }
 }
 void Node::Service::finalize_round(int round, const route_t& route,
-                                  const std::vector<REF_getter<MsgData::attachment_data>>& atts, const REF_getter<MsgData::BlockAcceptedREQ>& cert)
+                                  const REF_getter<MsgData::attachment_data>& att, const REF_getter<MsgData::BlockAcceptedREQ>& cert)
 {
     MUTEX_INSPECTOR;
     auto& bt=l_blocks[prev_root_hash_Z()];
@@ -1280,8 +1280,6 @@ void Node::Service::finalize_round(int round, const route_t& route,
     if(!cert.valid() || !cert->blockInfo.valid())
         throw CommonError("finalize_round: no cert/blockInfo (round=%d) @#454", round);
     auto& rd=rit->second;
-    if(rd->subblocks.empty())
-        throw CommonError("finalize_round: round=%d без субблоков", round);
     // if(!rd->subblocks.eback()->last)
     // {
     //     // лидер ещё не закрыл цепочку субблоков — ждём
@@ -1328,11 +1326,11 @@ void Node::Service::finalize_round(int round, const route_t& route,
     // Листья всех аттачей блока в порядке стадий: поздние перезаписывают ранние.
     // Отдельных контейнеров на субблоки нет — источник истины это сами аттачи.
     std::map<std::string,std::string> leaves;
-    for(auto& a: atts)
+    // for(auto& a: atts)
     {
-        if(a.valid())
+        // if(a.valid())
         {
-            for(auto& z: a->diffs)
+            for(auto& z: att->diffs)
                 leaves[z.first]=z.second;
         }
     }
@@ -1363,12 +1361,12 @@ void Node::Service::finalize_round(int round, const route_t& route,
     }
 
 
-    commitFinalBlock(cert, atts);
+    commitFinalBlock(cert, att);
 }
 
 
 
-void Node::Service::broadcastCurrentBlockStatus(bool round_finished)
+void Node::Service::broadcastCurrentBlockStatus(bool )
 {
 
     auto & bt=l_blocks[prev_root_hash_Z()];
@@ -1384,13 +1382,34 @@ void Node::Service::broadcastCurrentBlockStatus(bool round_finished)
     auto& round=bt.block_status->rounds[mf->round];
     if(!round.valid())
     {
+        REF_getter<MsgData::ValidateBlockREQ> offer=new MsgData::ValidateBlockREQ;
+        offer->heart_beat=bt.block_status->hb;   // хеш оффера уникален за счёт hb раунда (важно для пустого)
+        auto txs=collectTx();
+        for(auto& t: txs)
+        {
+            if(!tx_sent.count(t->getHash()))
+            {
+                offer->transaction_bodies.push_back(t);
+                tx_sent.insert(t->getHash());
+            }
+        }
+        auto oh=offer->getHash();
+        data_cache_add(oh, offer.get());
+        broadcast_MsgEvent_via_broadcaster(offer.get(), mf->tree_all_nodes);
+
         round=new MsgData::Round;
         round->leader=this_node_name;
         round->round_timestamp=getNow();
+        round->offer_hash=oh;
+
+        logNode("[blockstatus] offer %s txs=%zu",
+                    oh.str().c_str(), offer->transaction_bodies.size());
+
     }
 
     // Новые tx. Если их больше нет, а субблоки уже были — блок закрыт.
-    if(!round_finished)
+    // if(!round_finished)
+#ifdef KALL    
     {
         // оффер из ещё не разосланных tx
         REF_getter<MsgData::ValidateBlockREQ> offer=new MsgData::ValidateBlockREQ;
@@ -1426,9 +1445,10 @@ void Node::Service::broadcastCurrentBlockStatus(bool round_finished)
             round_finished=true;
         }
     }
-
+#endif
     // Эквивокация в accept-субблоке -> отдельный слэш-субблок следующим индексом.
     // Создаёт ТОЛЬКО лидер (он видит все голоса); ноды проверяют evidence.
+#ifdef KALL
     {
         bool have_slash=false;
         for(auto& z: round->subblocks)
@@ -1460,11 +1480,12 @@ void Node::Service::broadcastCurrentBlockStatus(bool round_finished)
             }
         }
     }
-
+#endif
     // Раунд закрыт решением лидера: статус is_finished + финальный (пустой)
     // субблок. Он исполняется как обычный accept (execute_block с нулём tx),
     // поэтому срабатывает блочная бухгалтерия (block_height, mark_activity) —
     // иначе last_update нод протухает и vne пустеет.
+#ifdef KALL    
     if(round_finished && !bt.block_status->is_finished)
     {
         bt.block_status->is_finished=true;
@@ -1480,7 +1501,7 @@ void Node::Service::broadcastCurrentBlockStatus(bool round_finished)
         round->subblocks[round->subblocks.size()]=fb.get();
         logNode("[blockstatus] round %d: финальный (пустой) субблок %s", mf->round, fh.str().c_str());
     }
-
+#endif
     broadcast_MsgEvent_via_broadcaster(bt.block_status.get(), mf->tree_all_nodes);
 }
 

@@ -21,6 +21,7 @@ struct SB_result
 
 namespace MsgData
 {
+#ifdef KALL    
     struct Slash: public Base
     {
         Slash():Base(msgid::Slash) {}
@@ -36,6 +37,7 @@ namespace MsgData
             h.update(z.container);
         }
     };
+#endif    
     struct Integer: public Base
     {
         Integer(int64_t v):Base(msgid::Integer),value(v) {}
@@ -51,7 +53,8 @@ namespace MsgData
             h.update(std::to_string(value));
         }
     };
-
+// #endif
+#ifdef KALL
     /// Субблок: оффер лидера + подписи по нему.
     /// accepted_* — состояние ДО применения слэша, slash — ПОСЛЕ (локально посчитанный
     /// результат с сожжённым стейком эквивокаторов; кворум >67% всего стейка, слэшнутых не считаем).
@@ -63,31 +66,32 @@ namespace MsgData
         SubblockBase(int type):Base(type) {}
         int round=0;
         int subblock=0;          // индекс в цепочке раунда
-        THASH_id offer_hash;     // оффер (accept); для слэша пуст
+        // THASH_id offer_hash;     // оффер (accept); для слэша пуст
         THASH_id att_data_hash;  // диффы перехода
 
         void pack(outBuffer& o) const override
         {
             MUTEX_INSPECTOR;
             Base::pack(o);
-            o<<round<<subblock<<offer_hash<<att_data_hash;
+            o<<round<<subblock<<att_data_hash;
         }
         void unpack(inBuffer& o) override
         {
             MUTEX_INSPECTOR;
             Base::unpack(o);
-            o>>round>>subblock>>offer_hash>>att_data_hash;
+            o>>round>>subblock>>att_data_hash;
         }
         void update(Blake2bHasher& h) const override
         {
             h.update(std::to_string(round));
             h.update(std::to_string(subblock));
-            h.update(offer_hash.container);
             h.update(att_data_hash.container);
         }
     };
+#endif
 
     /// Акцепт: оффер + агрегированные подписи по нему.
+#ifdef KALL    
     struct SubblockAccepted: public SubblockBase
     {
         SubblockAccepted():SubblockBase(msgid::SubblockAccepted) {}
@@ -155,7 +159,8 @@ namespace MsgData
             }
         }
     };
-
+#endif    
+#ifdef KALL
     /// Слэш: доказательство (разные акцепты одной высоты) + подписи за слэш.
     struct SubblockSlashed: public SubblockBase
     {
@@ -211,15 +216,56 @@ namespace MsgData
             }
         }
     };
-
+#endif
     struct Round: public Base
     {
         Round():Base(msgid::Round) {}
         static Base* construct() { return new Round(); }
 
-        std::map<int,REF_getter<Base>> subblocks;
+        // std::map<int,REF_getter<Base>> subblocks;
         NODE_id leader;
         TIME_mks round_timestamp;
+        THASH_id offer_hash;
+
+        std::map<THASH_id, REF_getter<MsgData::BlockAcceptedREQ>> accepted;
+
+        void add_accepted(const REF_getter<MsgData::ValidateBlockRSP> &r,  const NODE_id& n, BlockMetaFull* mf)
+        {
+            // тот же вариант — это дубль, а не эквивокация
+            i128 stake=i128(0);
+            THASH_id winner;
+            std::map<THASH_id, i128> stakes;
+            auto h=r->blockInfo->getHash();
+
+            for(auto& z:accepted)
+            {
+                for(auto x: z.second->node_validators)
+                {
+                    stakes[z.first]+=mf->getPrevStake(x);
+                }
+            }
+            for(auto& z:stakes)
+            {
+                if(z.second> stake)
+                {
+                    stake=z.second;
+                    winner=z.first;
+                }
+            }
+            // После кворума принимаем только победивший хеш. Важно не создавать
+            // серт для проигравшего хеша: у него не будет ни одной подписи, и
+            // сериализация статуса упадёт на "empty aggregate signature".
+            if(stake * 100 / mf->full_stake_committe > QUORUM && h != winner)
+                return;
+
+            if(!accepted.count(h))
+            {
+                accepted.insert({h,new MsgData::BlockAcceptedREQ});
+                accepted[h]->blockInfo=r->blockInfo;
+            }
+            accepted[h]->agg_sig.add(r->sig);
+            accepted[h]->node_validators.insert(n);
+        }
 
         /// Достать/создать субблок по индексу (REF_getter: вектор хранит указатели).
         // REF_getter<SubBlock> getOrCreateSubblock(int idx)
@@ -240,22 +286,24 @@ namespace MsgData
         {
             MUTEX_INSPECTOR;
             Base::pack(o);
-            o<<subblocks<<leader<<round_timestamp;
+            o<<leader<<round_timestamp<<offer_hash<<accepted;
         }
         void unpack(inBuffer& o) final
         {
             MUTEX_INSPECTOR;
             Base::unpack(o);
-            o>>subblocks>>leader>>round_timestamp;
+            o>>leader>>round_timestamp>>offer_hash>>accepted;
         }
         void update(Blake2bHasher& h) const
         {
-            for(auto& z: subblocks)
-            {
-                z.second->update(h);
-            }
             h.update(leader.container);
             h.update(round_timestamp.str());
+            h.update(offer_hash.container);
+            for(auto &z: accepted)
+            {
+                h.update(z.first.container);
+                z.second->update(h);
+            }
         }
     };
 

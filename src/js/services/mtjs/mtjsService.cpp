@@ -1082,19 +1082,19 @@ bool MTJS::Service::ClientTxSubscribeRSP(const bcEvent::ClientTxSubscribeRSP *e)
     JSScope<10, 10> scope1(js_ctx);
 
     bool finalized = e->block.valid();
-    JSValue js_block = js_block_new(js_ctx, e->block, e->att_data, e->tx_hashes, finalized);
+    JSValue js_block = js_block_new(js_ctx, e->block, e->att_data, finalized);
     scope1.addValue(js_block);
     if (JS_IsException(js_block)) {
         logErr2("ClientTxSubscribeRSP: js_block_new exception");
         return true;
     }
 
-    for (size_t ti = 0; ti < e->tx_hashes.size(); ++ti) {
+    for (size_t ti = 0; ti < e->att_data->tx_hashes.size(); ++ti) {
 
         JSScope<10, 10> scope2(js_ctx);
 
-        auto hex = base16::encode(e->tx_hashes[ti].container);
-        auto &th = e->tx_hashes[ti];
+        auto hex = base16::encode(e->att_data->tx_hashes[ti].container);
+        auto &th = e->att_data->tx_hashes[ti];
 #ifdef DEBUG        
         logErr2("[mtjs] ClientTxSubscribeRSP th=%s node_tx_cb.find=%s",
                 th.str().c_str(), opaque.node_tx_cb.count(th.container) ? "found" : "not found");

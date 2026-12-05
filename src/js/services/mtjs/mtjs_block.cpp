@@ -16,7 +16,6 @@ JSClassID js_block_class_id = 0;
 struct JS_Block {
     REF_getter<MsgData::BlockAcceptedREQ> ba2;
     REF_getter<MsgData::attachment_data>   att;
-    std::vector<THASH_id>                  tx_hashes;
     bool                                   finalized = false;
     ~JS_Block() {}
 };
@@ -54,8 +53,8 @@ static JSValue js_block_get_tx_hashes(JSContext* ctx, JSValueConst this_val)
     JS_Block* b = static_cast<JS_Block*>(JS_GetOpaque2(ctx, this_val, js_block_class_id));
     if (!b) return JS_EXCEPTION;
     JSValue arr = JS_NewArray(ctx);
-    for (size_t i = 0; i < b->tx_hashes.size(); ++i) {
-        auto hex = base16::encode(b->tx_hashes[i].container);
+    for (size_t i = 0; i < b->att->tx_hashes.size(); ++i) {
+        auto hex = base16::encode(b->att->tx_hashes[i].container);
         JS_SetPropertyUint32(ctx, arr, (uint32_t)i, JS_NewStringLen(ctx, hex.data(), hex.size()));
     }
     return arr;
@@ -217,13 +216,11 @@ void register_block_class(JSContext* ctx)
 JSValue js_block_new(JSContext* ctx,
                      const REF_getter<MsgData::BlockAcceptedREQ>& ba2,
                      const REF_getter<MsgData::attachment_data>& att,
-                     const std::vector<THASH_id>& tx_hashes,
                      bool finalized)
 {
     JS_Block* b = new JS_Block;
     b->ba2 = ba2;
     b->att = att;
-    b->tx_hashes = tx_hashes;
     b->finalized = finalized;
     JSValue obj = JS_NewObjectClass(ctx, js_block_class_id);
     if (JS_IsException(obj)) {

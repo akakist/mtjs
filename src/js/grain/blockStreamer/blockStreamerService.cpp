@@ -199,21 +199,21 @@ bool BlockStreamer::Service::StreamBlock(const bcEvent::StreamBlock *e)
 {
    // 1) «все блоки»
     // по одному сообщению на аттач: аттачи самодостаточны и не связаны между собой
-    for (auto &att : e->atts)
+    // for (auto &att : e->atts)
     {
-        if(!att.valid())
-            continue;
+        // if(!att.valid())
+        //     continue;
         for (auto &sub : allBlocksSubscriptions) {
-            passEvent(new bcEvent::ClientTxSubscribeRSP(e->block, att->tx_hashes,
-                att->diffs, att, poppedFrontRoute(sub->backRoute)));
+            passEvent(new bcEvent::ClientTxSubscribeRSP(e->block, 
+                e->att, poppedFrontRoute(sub->backRoute)));
         }
         // 2) «одна TX» — по бинарному tx_hash.container
-        for (auto &h : att->tx_hashes) {
+        for (auto &h : e->att->tx_hashes) {
             auto it = txWaitSubscriptions.find(h);
             if (it == txWaitSubscriptions.end()) continue;
             for (auto &sub : it->second) {
-                passEvent(new bcEvent::ClientTxSubscribeRSP(e->block, att->tx_hashes,
-                    att->diffs, att, poppedFrontRoute(sub->backRoute)));
+                passEvent(new bcEvent::ClientTxSubscribeRSP(e->block, 
+                    e->att, poppedFrontRoute(sub->backRoute)));
             }
             txWaitSubscriptions.erase(it);
         }

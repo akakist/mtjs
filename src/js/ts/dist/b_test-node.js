@@ -38,7 +38,7 @@ const KEYS_PATH = std.getenv("MTJS_KEYS_PATH") || "keys_test.json";
         while (true) {
             const ui = await mtjs.get_user_nonce(node, rootAddr, 1.5);
             const nonce = ui.nonce;
-//            console.log(ui);
+            console.log(ui);
             let tx = [
                 { contract: "root", method: "mint", params: { amount: "100000" } },
             ];
@@ -64,10 +64,10 @@ const KEYS_PATH = std.getenv("MTJS_KEYS_PATH") || "keys_test.json";
                 key_id: 0,
             };
             const rsp = await mtjs.tx_submit(node, 1, jstr(req), sk, nonce, (obj) => {
-//                console.log("TX REPORT " + jstr(obj));
+                console.log("TX REPORT " + jstr(obj));
             });
-//            console.log(rsp);
-            sleep(500);
+            console.log(rsp);
+            sleep(200);
         }
     }
     const nums = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];

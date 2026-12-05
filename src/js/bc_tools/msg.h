@@ -98,8 +98,8 @@ namespace msgid
         Round=49,
         Slash,
         Integer,
-        SubblockAccepted=52,
-        SubblockSlashed=53,
+        // SubblockAccepted=52,
+        // SubblockSlashed=53,
     };
 
 }

@@ -238,19 +238,15 @@ namespace bcEvent
             return new ClientTxSubscribeRSP(r);
         }
         REF_getter<MsgData::BlockAcceptedREQ> block;
-        std::vector<THASH_id> tx_hashes;
-        std::map<std::string,std::string> diffs;
         REF_getter<MsgData::attachment_data> att_data;
         
 
-        ClientTxSubscribeRSP(const REF_getter<MsgData::BlockAcceptedREQ> &_bs, const std::vector<THASH_id> &_tx_hashes,
-            const std::map<std::string,std::string> &_diffs, const REF_getter<MsgData::attachment_data> _att,
+        ClientTxSubscribeRSP(const REF_getter<MsgData::BlockAcceptedREQ> &_bs, 
+             const REF_getter<MsgData::attachment_data> _att,
 
             const route_t &r)
             : Base(bcEventEnum::ClientTxSubscribeRSP, r),
               block(_bs),
-              tx_hashes(_tx_hashes),
-              diffs(_diffs),
               att_data(_att)
         {
         }
@@ -261,13 +257,13 @@ namespace bcEvent
         {
 
             o >> block;
-            o >> tx_hashes >> diffs >> att_data;
+            o >> att_data;
         }
         void pack(outBuffer &o) const
         {
 
             o << block;
-            o << tx_hashes << diffs << att_data;
+            o << att_data;
         }
     };
 
@@ -435,15 +431,15 @@ namespace bcEvent
             return NULL;
         }
         StreamBlock(const REF_getter<MsgData::BlockAcceptedREQ> &_bs,
-            const std::vector<REF_getter<MsgData::attachment_data>>& _atts,
+            const REF_getter<MsgData::attachment_data>& _att,
              const route_t &r)
             : NoPacked(bcEventEnum::StreamBlock, r), block(_bs),
-            atts(_atts) {}
+            att(_att) {}
 
         REF_getter<MsgData::BlockAcceptedREQ> block;
         /// Аттачи блока в порядке стадий (subblock, accept -> slash).
         /// Каждый самодостаточен: tx_hashes и диффы клиент берёт из них.
-        std::vector<REF_getter<MsgData::attachment_data>> atts;
+        REF_getter<MsgData::attachment_data> att;
     };
     // прямой push tx на лидера (пересылка по сети, PACKED)
     // Запрос предыдущего блока по хешу: нужен, чтобы отставшая нода
