@@ -21,16 +21,10 @@ namespace MsgData
         {
 
         }
-        /// TODO - нужно выкинуть контент tx_hashes att_data  diffs. deleted - нужен ли, у нас схема удаления сейчас работает без этого вроде
         REF_getter<BlockInfo> blockInfo;
         blst_cpp::Signature sig;
         NODE_id node_validator;
 
-        int round;
-        // int subblock;
-        /// куда лидеру положить голос: false — accept (состояние ДО слэша),
-        /// true — slash (состояние ПОСЛЕ слэша).
-        // bool slash=false;
 
         void update(Blake2bHasher& h) const
         {
@@ -39,9 +33,6 @@ namespace MsgData
             h.update(node_validator.container);
 
 
-            h.update(std::to_string(round));
-            // h.update(std::to_string(subblock));
-            // h.update(slash ? "1" : "0");
         }
         void pack(outBuffer& b) const final
         {
@@ -51,8 +42,6 @@ namespace MsgData
             b<<blockInfo;
             b<<sig;
             b<<node_validator;
-            b<<round;
-            // <<subblock<<slash;
         }
         void unpack(inBuffer& b) final
         {
@@ -61,8 +50,6 @@ namespace MsgData
             b>>blockInfo;
             b>>sig;
             b>>node_validator;
-            b>>round;
-            // >>subblock>>slash;
         }
         void sign(const blst_cpp::SecretKey &sk)
         {

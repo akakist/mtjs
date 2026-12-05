@@ -22,22 +22,24 @@ namespace MsgData
         const THASH_id & _att_hash,
         const THASH_id & _offer_hash,
         const THASH_id & _prev_root,
-        const REF_getter<HeartBeatREQ> &_heart_beat
+        const REF_getter<HeartBeatREQ> &_heart_beat,
+        int _round
         ):Base(msgid::BlockInfo),
         new_root_hash1(_new_root_hash),
         att_data_hash(_att_hash),
         offer_hash(_offer_hash),
         prev_root(_prev_root),
-        heart_beat(_heart_beat)
-
+        heart_beat(_heart_beat),
+        round(_round)
         {
-
         }
         THASH_id new_root_hash1;
         THASH_id att_data_hash;
         THASH_id offer_hash;   // хеш оффера лидера (hb+ts+тела tx)
         THASH_id prev_root;    // корень, на котором построен этот субблок (для sb_0 — база раунда)
         REF_getter<HeartBeatREQ> heart_beat;
+        int round;
+
 
 
         void update(Blake2bHasher& h) const
@@ -49,6 +51,7 @@ namespace MsgData
             h.update(prev_root.container);
            
             heart_beat->update(h);
+            h.update(std::to_string(round));
         }
 
         void pack(outBuffer& b) const final
@@ -60,6 +63,7 @@ namespace MsgData
             b<<offer_hash;
             b<<prev_root;
             b<<heart_beat;
+            b<<round;
         }
         void unpack(inBuffer& b) final
         {
@@ -70,6 +74,7 @@ namespace MsgData
             b>>offer_hash;
             b>>prev_root;
             b>>heart_beat;
+            b>>round;
         }
 
     };

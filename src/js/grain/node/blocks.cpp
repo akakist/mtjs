@@ -714,7 +714,7 @@ void Node::Service::process_offer(const THASH_id & offer, const REF_getter<MsgDa
         }
 
         DBG(logNode("in blockinfo atthash %s",b.att_data->getHash().str().c_str());)
-        REF_getter<MsgData::BlockInfo> blockInfo = new MsgData::BlockInfo(new_root_hash,b.att_data->getHash(), offer,prev_root_hash_Z(),b.blockStatusREQ->hb);
+        REF_getter<MsgData::BlockInfo> blockInfo = new MsgData::BlockInfo(new_root_hash,b.att_data->getHash(), offer,prev_root_hash_Z(),b.blockStatusREQ->hb, round);
         // blockInfo->offer_hash = offer;   // хеш оффера — в blockInfo
         // blockInfo->att_data_hash=b.att_data->getHash();
         // blockInfo->new_root_hash1=new_root_hash;
@@ -745,7 +745,7 @@ void Node::Service::process_offer(const THASH_id & offer, const REF_getter<MsgDa
         //     return;
         // }
         rsp->node_validator = this_node_name;
-        rsp->round = round;
+        // rsp->round = round;
         // rsp->subblock = subblock;
         // один голос на (позиция, стадия): после рестарта второй подписи быть не должно
         // if(!vote_once(vote_key(round,subblock,"accept"),blockInfo))
@@ -806,7 +806,7 @@ void Node::Service::apply_diffs(const THASH_id &att_hash, const route_t& route, 
     REF_getter<MsgData::ValidateBlockRSP> rq=new MsgData::ValidateBlockRSP;
     rq->blockInfo=b;
     rq->node_validator=this_node_name;
-    rq->round=round;
+    // rq->round=round;
     // rq->subblock=subblock;
     // rq->slash=false;
     rq->sig.sign(my_sk_bls, b->getHash().container);
@@ -953,33 +953,13 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
         return true;
     }
     {
-        auto rit=bt.block_status->rounds.find(r->round);
+        auto rit=bt.block_status->rounds.find(r->blockInfo->round);
         if(rit==bt.block_status->rounds.end())
             throw CommonError("if(rit==bt.block_status->rounds.end())");
 
-        // auto sit=rit->second->subblocks.find(r->subblock);
-        // if(sit==rit->second->subblocks.end())
-        //     throw CommonError("if(sit==rit->second->subblocks.end())");
-
-        // auto sb=sit->second;
-        // accept (состояние до слэша) или slash (после) — по флагу в самом голосе
-        // if(r->slash)
-        // {
-        //     auto* slb=dynamic_cast<MsgData::SubblockSlashed*>(sb.get());
-        //     if(!slb)
-        //         throw CommonError("ValidateBlockRSP: subblock is not slash @#467");
-        //     slb->add_slashed(r,src_node);
-        // }
-        // else
         {
-            // auto* sba=dynamic_cast<MsgData::SubblockAccepted*>(sb.get());
-            // if(!sba)
-            //     throw CommonError("ValidateBlockRSP: subblock is not accept @#463");
             rit->second->add_accepted(r,src_node,mf.get());
         }
-        // att_data подписанта нужна для финализации (сброса диффов в базу)
-        // if(r->att_data.valid())
-        //     data_cache_add(r->att_data->getHash(),r->att_data.get());
     }
     XPASS;
     return true;

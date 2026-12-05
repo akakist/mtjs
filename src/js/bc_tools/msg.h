@@ -68,7 +68,6 @@ namespace msgid
         BlockInfo=4,
         BlockAcceptedREQ=5,
         GetTxREQ=6,GetTxRSP=7,
-        // BlockDBStore=8,
         DoHeartBeatREQ=9,
         ConfirmLeaderREQ=10, ConfirmLeaderRSP=11,
         TX=12,
@@ -88,18 +87,13 @@ namespace msgid
         CallViewREQ=33, CallViewRSP=34,
         GetGranuleREQ=35, GetGranuleRSP=36,
         ScanREQ=37, ScanRSP=38,
-        // PingREQ=39, PingRSP=40,
         GetNodesREQ=41, GetNodesRSP=42,
-        // GetValidateBlockRSPREQ=43, GetValidateBlockRSPRSP=44,
         UnlockRoundREQ=45,
-        // Offer=46,
         BlockStatusREQ=47,
         SubBlock=48,
         Round=49,
         Slash=50,
         Integer=51,
-        // SubblockAccepted=52,
-        // SubblockSlashed=53,
     };
 
 }

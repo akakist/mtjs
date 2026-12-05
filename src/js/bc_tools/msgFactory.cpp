@@ -70,7 +70,6 @@ MsgFactory::MsgFactory()
     registerMsg(msgid::GetContractREQ, MsgData::GetContractREQ::construct);
     registerMsg(msgid::GetContractRSP, MsgData::GetContractRSP::construct);
 
-    // в MsgFactory::MsgFactory():
     registerMsg(msgid::GetStateREQ, MsgData::GetStateREQ::construct);
     registerMsg(msgid::GetStateRSP, MsgData::GetStateRSP::construct);
     registerMsg(msgid::GetAddressInfoREQ, MsgData::GetAddressInfoREQ::construct);
@@ -85,8 +84,6 @@ MsgFactory::MsgFactory()
     registerMsg(msgid::GetNodesRSP, MsgData::GetNodesRSP::construct);
     registerMsg(msgid::UnlockRoundREQ, MsgData::UnlockRoundREQ::construct);
     registerMsg(msgid::BlockStatusREQ, MsgData::BlockStatusREQ::construct);
-    // registerMsg(msgid::SubblockAccepted, MsgData::SubblockAccepted::construct);
-    // registerMsg(msgid::SubblockSlashed, MsgData::SubblockSlashed::construct);
     registerMsg(msgid::Round, MsgData::Round::construct);
     registerMsg(msgid::BlockInfo, MsgData::BlockInfo::construct);
     registerMsg(msgid::Integer, MsgData::Integer::construct);
