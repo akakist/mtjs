@@ -69,7 +69,7 @@ namespace msgid
         BlockAcceptedREQ=5,
         GetTxREQ=6,GetTxRSP=7,
         // DoHeartBeatREQ=9,
-        ConfirmLeaderREQ=10, ConfirmLeaderRSP=11,
+        // ConfirmLeaderREQ=10, ConfirmLeaderRSP=11,
         TX=12,
         attachment_data=13,
         GetUserNonceREQ=14, GetUserNonceRSP=15,

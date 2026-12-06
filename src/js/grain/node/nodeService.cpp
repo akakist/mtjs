@@ -582,7 +582,7 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
         case msgid::GetTxREQ:
         case msgid::ValidateBlockREQ:
         case msgid::BlockAcceptedREQ:
-        case msgid::ConfirmLeaderREQ:
+        // case msgid::ConfirmLeaderREQ:
 
         default:
             logNode("skipped in sync mode %s", msgName(msg->type));
