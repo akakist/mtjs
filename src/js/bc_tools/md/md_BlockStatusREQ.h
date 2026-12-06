@@ -7,17 +7,6 @@
 #include "blockMeta.h"
 #include "QUORUM.h"
 #define ROUND_DURATION 5000000
-struct SB_result
-{
-    /// это вычисляемые значения
-    bool vote_finished=false;
-    bool corrupt=false;
-    bool has_committe_quorum=false;
-    THASH_id committe_quorum_hash;
-    bool has_noncommite_quorum=false;
-    THASH_id non_committe_quorum_hash;
-
-};
 
 namespace MsgData
 {
