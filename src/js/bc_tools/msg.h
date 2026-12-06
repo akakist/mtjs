@@ -77,7 +77,7 @@ namespace msgid
         LcEnvelopeREQ=16,
 
         BlockDiffValidateREQ=17, BlockDiffValidateRSP=18,
-        LeaderCert = 20,
+        // LeaderCert = 20,
         GetNodeInfoREQ=21, GetNodeInfoRSP=22,
         GetValuesREQ=23, GetValuesRSP=24,
         GetContractDataREQ=25, GetContractDataRSP=26,
