@@ -25,8 +25,8 @@ const char *msgName(int id)
         return "GetTxREQ";
     case msgid::GetTxRSP:
         return "GetTxRSP";
-    case msgid::DoHeartBeatREQ:
-        return "DoHeartBeatREQ";
+    // case msgid::DoHeartBeatREQ:
+    //     return "DoHeartBeatREQ";
     case msgid::ConfirmLeaderREQ:
         return "ConfirmLeaderREQ";
     case msgid::TX:
