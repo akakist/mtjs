@@ -90,7 +90,7 @@ namespace msgid
         GetNodesREQ=41, GetNodesRSP=42,
         UnlockRoundREQ=45,
         BlockStatusREQ=47,
-        SubBlock=48,
+        // SubBlock=48,
         Round=49,
         Slash=50,
         Integer=51,
