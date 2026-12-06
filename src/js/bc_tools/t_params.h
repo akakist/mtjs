@@ -17,7 +17,7 @@ struct b_params
     REF_getter<MsgData::BlockStatusREQ> blockStatusREQ;
     // REF_getter<MsgData::ValidateBlockREQ> validateBlockREQ;
     REF_getter<MsgData::attachment_data> att_data;
-    int64_t node_rewards=0;
+    i128 node_rewards;
     REF_getter<BlockMetaFull> meta;
     FeesSnapshot fees;
 

@@ -180,7 +180,7 @@ bool Node::Service::AddTxREQ(const bcEvent::AddTxREQ *e)
 
     if (!err)
     {
-        transaction_pool_of_leader.insert_or_assign(hash, e->tx);
+        transaction_pool.insert_or_assign(hash, e->tx);
 
         // Прямой push лидеру по его IP (не ждём GetTxREQ: нода может
         // early-return'ить в GetTxREQ и не отдать свой пул).
@@ -194,7 +194,7 @@ std::vector<REF_getter<MsgData::TX>> Node::Service::collectTx()
 {
     MUTEX_INSPECTOR;
     std::map<std::string, std::map<int64_t, std::vector<REF_getter<MsgData::TX>>>> ordered;
-    for (auto &z : transaction_pool_of_leader) {
+    for (auto &z : transaction_pool) {
         auto sk = z.second->getSenderKey();
         if (!sk) {
             logNode("collectTx: skip tx %s (no sender)",
@@ -210,7 +210,7 @@ std::vector<REF_getter<MsgData::TX>> Node::Service::collectTx()
         }
         ordered[sk->first][nonce].push_back(z.second);
     }
-    transaction_pool_of_leader.clear();
+    transaction_pool.clear();
     std::vector<REF_getter<MsgData::TX>> out;
     // Ограничиваем блок: тяжёлый блок не успевает в block-expiry -> fail leader -> стол.
     for (auto &x : ordered) {
@@ -218,13 +218,13 @@ std::vector<REF_getter<MsgData::TX>> Node::Service::collectTx()
             for (auto &z : y.second) {
                 // всё возвращаем в пул (принятые удалит обработчик блока),
                 // но в блок берём не больше лимита
-                transaction_pool_of_leader.insert_or_assign(z->getHash(), z);
+                transaction_pool.insert_or_assign(z->getHash(), z);
                 if (out.size() < (size_t)MAX_TXS_PER_BLOCK) out.push_back(z);
             }
         }
     }
     DBG(logNode("collectTransactions: collected %zu (from %zu)",
-            out.size(), transaction_pool_of_leader.size());)
+            out.size(), transaction_pool.size());)
     return out;
 }
 
@@ -272,14 +272,6 @@ bool Node::Service::on_timer(const timerEvent::TickTimer *e)
             return true;
 
         }
-        // auto me=cells::getNodeNoCreateConst(root.get(),db_state.get(),this_node_name);
-        // auto mf=getMetaFull();
-        // auto cl=mf->leader();
-        // if(cl.name==this_node_name)
-        // {
-        //     sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(ALARM_Ping,NULL,NULL,0.02,this));
-
-        // }
         return true;
     }
     if(e->tid==timers::TIMER_REPORT_MEM)
@@ -865,13 +857,13 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
     }
     {
         auto& bt=l_blocks[prev_root_hash_Z()];
-        bt.pending_fees+=i128(b.node_rewards);
+        // bt.pending_fees+=i128(b.node_rewards);
         if(txs->transaction_bodies.empty())
         {
             // Финальный (пустой) субблок: раздаём накопленные за блок комиссии
             // нодам один раз (а не на каждом accept — там были разные округления).
-            calc_fee_rewards_nodes(b, lc, bt.pending_fees);
-            bt.pending_fees=i128(0);
+            calc_fee_rewards_nodes(b, lc, b.node_rewards);
+            // bt.pending_fees=i128(0);
         }
     }
     // Отключаем ноды, не ответившие на прошлый блок (missed_rounds > missed_rounds_max).
@@ -1043,7 +1035,9 @@ bool Node::Service::GetPrevBlockRSP(const bcEvent::GetPrevBlockRSP *e)
     req->sign(my_sk_ed);
     sendEvent(getMetaFull()->leader().ip, ServiceEnum::Node, req.get());
     sync_in_progress = true;
-    sync_watchdog_arm();
+
+    sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_SYNC_WATCHDOG,NULL,NULL,SYNC_WATCHDOG_SEC,this));
+
     return true;
 }
 
@@ -1731,14 +1725,14 @@ inline uint64_t read_uint64(const uint8_t* data) {
            (static_cast<uint64_t>(data[6]) << 8)  |
            (static_cast<uint64_t>(data[7]));
 }
-void Node::Service::sync_watchdog_arm()
-{
-    sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_SYNC_WATCHDOG,NULL,NULL,SYNC_WATCHDOG_SEC,this));
-}
-void Node::Service::sync_watchdog_stop()
-{
-    sendEvent(ServiceEnum::Timer, new timerEvent::StopAlarm(timers::ALARM_SYNC_WATCHDOG,NULL,this));
-}
+// void Node::Service::sync_watchdog_arm()
+// {
+//     sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_SYNC_WATCHDOG,NULL,NULL,SYNC_WATCHDOG_SEC,this));
+// }
+// void Node::Service::sync_watchdog_stop()
+// {
+// sendEvent(ServiceEnum::Timer, new timerEvent::StopAlarm(timers::ALARM_SYNC_WATCHDOG,NULL,this));
+// }
 REF_getter<BlockMetaFull> Node::Service::getMetaFull(const THASH_id &meta_root_hash)
 {
     MUTEX_INSPECTOR;

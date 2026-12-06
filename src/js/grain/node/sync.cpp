@@ -143,7 +143,7 @@ bool Node::Service::syncGetGranulesREQ(const bcEvent::syncGetGranulesREQ*e)
 bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
 {
     logNode("syncGetGranulesRSP");
-    sync_watchdog_arm();   // активность: продлеваем watchdog
+    sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_SYNC_WATCHDOG,NULL,NULL,SYNC_WATCHDOG_SEC,this));
     // root->replaceLeafNoCreate()
     // getByPathNoCreate()
 
@@ -248,8 +248,7 @@ bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
         {
             logNode("sync: done (prev_block not updated)");
         }
-
-        sync_watchdog_stop();
+        sendEvent(ServiceEnum::Timer, new timerEvent::StopAlarm(timers::ALARM_SYNC_WATCHDOG,NULL,this));
         sync_full=false;
         sync_in_progress=false;   // последним: до этого момента состояние неконсистентно
     }

@@ -27,7 +27,6 @@
 #include "md/md_GetTxRSP.h"
 #include "md/md_BlockAcceptedREQ.h"
 #include "md/md_BlockDiffValidateREQ.h"
-// #include "md/md_BlockDiffValidateRSP.h"
 #include "md/md_UnlockRoundREQ.h"
 #include "md/md_BlockStatusREQ.h"
 
@@ -85,8 +84,6 @@ namespace Node
     {
         TIMER_PERIODIC_CLOCK = 0 ,
         ALARM_do_request_for_tx  = 2,
-        ALARM_Ping  = 4,
-        // TIMER_GetTxFromLeader,
         ALARM_SYNC_WATCHDOG,
         TIMER_REPORT_MEM,
         TIMER_STALE_CLEANUP,
@@ -146,16 +143,6 @@ namespace Node
         bool ValidateBlockRSP(const MsgData::ValidateBlockRSP* r, const NODE_id & src_node, const route_t& route);
 
         bool BlockDiffValidateREQ(const MsgData::BlockDiffValidateREQ* r, const NODE_id & src_node, const route_t& route);
-        // bool BlockDiffValidateREQ_sync(const MsgData::BlockDiffValidateREQ* r, const NODE_id & src_node, const route_t& route);
-        // bool BlockDiffValidateRSP(const MsgData::BlockDiffValidateRSP* r, const NODE_id & src_node, const route_t& route);
-
-        // шаг 3: запрос/ответ сертификата 2/3 за высоту
-        
-        ///? Зачем нужен GetValidateBlockRSPREQ, GetValidateBlockRSPRSP
-        // bool UnlockRoundREQ(const MsgData::UnlockRoundREQ* r, const NODE_id & src_node, const route_t& route);
-
-
-
 
         bool NodeMsgREQ(const bcEvent::NodeMsgREQ* m);
         bool NodeMsgRSP(const bcEvent::NodeMsgRSP* m);
@@ -163,12 +150,7 @@ namespace Node
         bool syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m);
         bool syncGetGranulesREQ(const bcEvent::syncGetGranulesREQ*e);
 
-
-
-
         void mark_activity(const std::set<NODE_id>& alive_set, Rollback* roll, TIME_mks block_timestamp);
-
-
 
         void broadcast_MsgEvent_via_broadcaster(const REF_getter<MsgData::Base>& p,  const TreeNode &tree);
         void pass_NodeMsgRSP(const MsgData::Base *e,const route_t& r);
@@ -184,58 +166,17 @@ namespace Node
             // std::set<THASH_id> verified_subblocks;
             /// Накопленные за блок комиссии: снимаем с юзеров в субблоках,
             /// раздаём нодам один раз в финальном (пустом) субблоке.
-            i128 pending_fees=i128(0);
+            // i128 pending_fees=i128(0);
             // Дампов на субблоки больше нет: диффы живут в attachment_data
             // (получаются по офферу -> BlockInfo -> att_data_hash), а свёртка
             // пишется сразу в db_to_save_Z
-            // THASH_id offer_hash;   // хеш оффера текущего раунда (для статуса)
 
-            // REF_getter<MsgData::ValidateBlockREQ> offer=nullptr;
             REF_getter<MsgData::BlockStatusREQ> block_status = nullptr;
-            /// Голова каждого субблока, как её присылал лидер: (round,subblock) -> (offer_hash, att_data_hash).
-            /// Расхождение с уже виденным = форк статуса (лидер показал другой субблок).
-            std::map<std::pair<int,int>, std::pair<THASH_id,THASH_id>> subblock_heads;
-            /// Принятые статусы лидера этого блока: hash(payload) -> конверт NodeMsgREQ
-            /// (в нём подпись лидера над msg_payload). Заполняется только из
-            /// BlockStatusREQ; живёт до коммита (l_blocks.clear()).
-            std::map<THASH_id, REF_getter<bcEvent::NodeMsgREQ>> statuses;
-            // std::map<THASH_id /*hb hash*/, std::map<NODE_id,REF_getter<MsgData::GetTxRSP> > >GetTxRSP_m; /// для подсчета ответивших нод
-            // bool is_GetTransactionRSP_m_quorum(const THASH_id& h, Cellable* r, IDatabase* mf);
-        
-
-            // std::map<THASH_id /*hb hash*/, std::vector<REF_getter<MsgData::ValidateBlockRSP> > >ValidateBlockRSP_m;
-            // bool is_ValidateBlockRSP_m_quorum(const THASH_id& h, BlockMetaFull* mf);
-
-            // std::map<THASH_id /*hb hash*/, std::vector<REF_getter<MsgData::BlockDiffValidateRSP> > >BlockDiffValidateRSP_m;
-            // bool is_BlockDiffValidateRSP_m_quorum(const THASH_id& h, Cellable* r, IDatabase* db);
-
-            // std::map<THASH_id, REF_getter<MsgData::BlockDiffValidateREQ> > blockDiffValidateREQ_2;
-            // std::set<NODE_id> alive;   // ответившие на GetTxREQ (живой сет) — фильтр рассылки блока
-            // bool ping_sent = false;   // пинг высылается один раз на блок
-            // bool ping_done = false;   // пинг-стадия завершена (alive финализирован)
-            // tx-сбор: аларм старта блока не зависит от кворумов.
-            // REF_getter<MsgData::HeartBeatREQ> my_hb;  // hb текущего раунда
-            // bool block_started = false;               // do_start_block уже вызван
-            // int64_t tx_deadline_mks = 0;              // кап на продление tx-аларма
-            // int64_t leader_slot = -1;                 // слот, в котором мы лидер (попытка)
-
+            std::map<THASH_id, REF_getter<bcEvent::NodeMsgREQ>> statuses__Y;
         };
-        /// Перевзвести tx-аларм с короткой задержкой, но не позже дедлайна раунда.
-        // void armBlockStartAlarm(block_leader& bt, const REF_getter<MsgData::HeartBeatREQ>& hb, double want_secs);
-        /// Текущий слот от timestamp прошлого блока (-1 — часы ушли назад).
-        // int64_t current_slot();
         _db_to_save db_to_save_Z;
 
 
-
-        // void do_request_for_transactions(MsgData::HeartBeatREQ* hb, const REF_getter<BlockMetaFull>& meta);
-
-        // struct client_leader_info
-        // {
-        //     REF_getter<MsgData::HeartBeatREQ> node_leader=nullptr;
-        //     route_t leader_route;      // маршрут обратно к лидеру (из GetTxREQ)
-        //     bool leader_route_valid=false;
-        // };
 
         /// Синк идёт: гейт для всех обработчиков консенсуса.
         std::atomic<bool> sync_in_progress{false};
@@ -251,20 +192,17 @@ namespace Node
         // в промежуточной пачке, и тогда локальное значение уже новое).
         TIME_mks sync_old_cutoff;
         /// Продлить/снять watchdog синка (перевзводится на каждой активности).
-        void sync_watchdog_arm();
-        void sync_watchdog_stop();
+        // void sync_watchdog_arm();
+        // void sync_watchdog_stop();
 
         std::map<THASH_id,block_leader> l_blocks;
-        // std::map<THASH_id, client_leader_info> cli_leader_info;
         std::map<NODE_id,std::map<int64_t,std::set<int64_t> > > filter_NodeMsgREQ;
         /// anti-replay для syncGetGranulesREQ: последний принятый current_time (mks) на узел
         std::map<NODE_id,int64_t> last_sync_req_time;
-        std::map<THASH_id, REF_getter<MsgData::TX> >  transaction_pool_of_leader;
+        std::map<THASH_id, REF_getter<MsgData::TX> >  transaction_pool;
         // tx, уже отданные в GetTxRSP: до конца блока не отдаём повторно.
         // Чистится при применении блока (или страховочным алармом).
         std::set<THASH_id> tx_sent;
-        // за какие blockInfo мы уже добавили свою подпись в BlockAccepted
-        std::set<THASH_id> accepted_signed;
 
         // ── кеш данных (data plane): hash -> REF<MsgData::Base> ──────────
         // Диффы, att_data, список tx: контентно-адресуемы хешами из blockInfo.
@@ -305,13 +243,12 @@ namespace Node
         void async_dl(const THASH_id& hashes,
                       const std::string& sources,
                       std::function<void(bool)> done);
-        // void requestNextDlSource(dl_task& t);
+
         std::string self_ip();
         /// Источники для подгрузки данных субблоков (лидер + enabled-ноды), ip без дублей.
         /// Источники для async_dl — ip подписавших субблок: данные у них точно есть.
         /// Ключ записи голоса: позиция + стадия ("accept"/"slash"). Не зависит от
         /// offer_hash — иначе подмена оффера лидером обходила бы защиту.
-        // THASH_id vote_key(int round, int subblock, const char* stage);
         /// Write-ahead: один голос на (позиция, стадия). false — уже подписывали
         /// другое, подписывать нельзя (это была бы доказуемая эквивокация).
         // bool vote_once(const THASH_id& k, const REF_getter<MsgData::BlockInfo>& info);
@@ -377,7 +314,7 @@ namespace Node
         {
             l_blocks.clear();
             block_meta.clear();
-            transaction_pool_of_leader.clear();
+            transaction_pool.clear();
             prev_block=NULL;
 
         }
@@ -475,19 +412,12 @@ namespace Node
         static constexpr int64_t STALE_TTL_SEC = 1 * 60;
 
         bool on_LiteSetUplinkREQ(const bcEvent::LiteSetUplinkREQ* e);
-        /// Лидер текущего слота. nullptr — лидера нет:
-        /// последние NO_LEADER_FRAME_MKS слота, пустой vne, либо нет prev_block.
-        // REF_getter<const bc_node> current_leader();
-        // void resetBlockExpired(const NODE_id &n);
-        // bool on_NodeNotResponded(const bcEvent::NodeNotRespondedREQ *e);
         void collect_granules_since_blocktimestamp(Cellable *c, IDatabase *db, TIME_mks block_timestamp, std::vector<std::pair<std::string,std::string>>&dbdump, int64_t& cnt, const route_t &route);
         void process_offer(const THASH_id & offer, const REF_getter<MsgData::Round>& status, const route_t &route, 
                     int round, const REF_getter<MsgData::HeartBeatREQ>&  hb);
-        // std::map<THASH_id,REF_getter<MsgData::Base>> cache;
         
 
         void apply_diffs(const THASH_id &att_hash, const route_t& route, int round, const REF_getter<MsgData::BlockInfo>& b);
-        // void apply_slash(const std::set<NODE_id>& nodes, const route_t& route, int round, int subblock, const THASH_id& prev_root);
 
         bool verify_round_sigs(int round, const route_t& route, const REF_getter<MsgData::Round>& b,
                                const REF_getter<BlockMetaFull>& mf);
@@ -495,21 +425,8 @@ namespace Node
         void subblock_process(int round, const route_t& route,
                                const REF_getter<BlockMetaFull>& mf,
                                REF_getter<MsgData::attachment_data>& att,
-                            //    REF_getter<MsgData::BlockAcceptedREQ>& last_cert,
                                const THASH_id& expected_prev,
                                 const REF_getter<MsgData::HeartBeatREQ>& hb, bool is_finished, REF_getter<MsgData::Round>& rnd);
-
-        // subblock_rc subblock_process(int round,  const route_t& route,
-        //                      const REF_getter<BlockMetaFull>& mf,
-        //                      const REF_getter<MsgData::attachment_data>& att,
-        //                      REF_getter<MsgData::BlockAcceptedREQ>& last_cert,const THASH_id& expected_prev, const REF_getter<MsgData::HeartBeatREQ>& hb, bool is_finished, REF_getter<MsgData::Round>& rnd);
-        // subblock_rc subblock_process_slash(int round, int subblock, const route_t& route,
-        //                      const REF_getter<MsgData::Base>& b,
-        //                      MsgData::SubblockSlashed* sl,
-        //                      const REF_getter<BlockMetaFull>& mf,
-        //                      std::vector<REF_getter<MsgData::attachment_data>>& atts,
-        //                      REF_getter<MsgData::BlockAcceptedREQ>& last_cert, const THASH_id& expected_prev, const REF_getter<MsgData::HeartBeatREQ>& hb);
-
 
     };
 

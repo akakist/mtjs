@@ -21,7 +21,7 @@ bool Node::Service::GetTxRSP(const MsgData::GetTxRSP *r, const NODE_id &src_node
     {
         THASH_id h = z->getHash();
         // logNode("transaction_pool_of_leader.insert({h, z});");
-        transaction_pool_of_leader.insert({h, z});
+        transaction_pool.insert({h, z});
     }
     
     XPASS;

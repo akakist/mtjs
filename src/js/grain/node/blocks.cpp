@@ -238,7 +238,7 @@ bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_
 
     /// освежаем block_status у себя
     REF_getter<MsgData::GetTxRSP> r=new MsgData::GetTxRSP();
-    for(auto& z: transaction_pool_of_leader)
+    for(auto& z: transaction_pool)
     {
         if(!bt.sent_tx.count(z.first))
         {
@@ -308,9 +308,6 @@ void Node::Service::process_offer(const THASH_id & offer, const REF_getter<MsgDa
     // пропустившая GetTxREQ (например, после синка), выпадает из раунда.
     // Достройку блока новым лидером это допускает: src_node — текущий лидер,
     // а hb->node_leader может быть предыдущим (кто изначально предложил).
-    // auto cl=t.meta->leader();
-    // {
-    // }
     if (!err)
     {
 
@@ -523,7 +520,6 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::BlockAcceptedREQ>
     sendEvent(ServiceEnum::BlockStreamer, new bcEvent::StreamBlock(ba, att, this));
 
     prev_block=ba;
-    accepted_signed.clear();
     l_blocks.clear();
     block_meta.clear();
     tx_sent.clear();   // sent живёт до конца блока
@@ -531,10 +527,10 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::BlockAcceptedREQ>
     for (auto &z : att->tx_hashes)
     {
         MUTEX_INSPECTOR;
-        auto it = transaction_pool_of_leader.find(z);
-        if (it != transaction_pool_of_leader.end())
+        auto it = transaction_pool.find(z);
+        if (it != transaction_pool.end())
         {
-            transaction_pool_of_leader.erase(it);
+            transaction_pool.erase(it);
             DBG(logNode("removed tx %s", base16::encode(z.container).c_str()));
         }
     }
