@@ -8,7 +8,6 @@
 #include "tree.h"
 #include "msg.h"
 #include "md/md_TX.h"
-#include "md/md_BlockDBStore.h"
 
 #include "md/md_attachment_data.h"
 #include "db_to_save.h"

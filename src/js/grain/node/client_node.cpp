@@ -8,7 +8,6 @@
 #include "Event/bcEvent.h"
 #include <string>
 #include <time.h>
-#include "md_BlockDBStore.h"
 #include "md_ValidateBlockRSP.h"
 #include "ioBuffer.h"
 #include "nodeService.h"

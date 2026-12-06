@@ -62,7 +62,7 @@ namespace msgid
     enum MSG_ID
     {
         HeartBeatREQ=0,
-        HeartBeatRSP=1,
+        // HeartBeatRSP=1,
         ValidateBlockREQ=2,
         ValidateBlockRSP=3,
         BlockInfo=4,

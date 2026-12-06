@@ -2,7 +2,6 @@
 #include "IDatabase.h"
 
 #include "md_ValidateBlockRSP.h"
-#include "md_BlockDiffValidateRSP.h"
 #include "normalizeNick.h"
 
 

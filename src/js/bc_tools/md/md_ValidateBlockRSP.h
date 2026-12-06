@@ -6,7 +6,6 @@
 #include "md_TX.h"
 #include "blst_cp.h"
 #include "NODE_id.h"
-#include "md_BlockDBStore.h"
 #include "md_attachment_data.h"
 namespace MsgData
 {

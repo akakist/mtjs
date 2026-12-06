@@ -18,9 +18,7 @@
 #include "NODE_id.h"
 #include "db_to_save.h"
 #include "blst_cp.h"
-#include "md/md_ConfirmLeaderRSP.h"
 
-#include "md/md_HeartBeatRSP.h"
 #include "md/md_BlockAcceptedREQ.h"
 
 #include "md/md_ValidateBlockRSP.h"
@@ -29,13 +27,10 @@
 #include "md/md_GetTxRSP.h"
 #include "md/md_BlockAcceptedREQ.h"
 #include "md/md_BlockDiffValidateREQ.h"
-#include "md/md_BlockDiffValidateRSP.h"
+// #include "md/md_BlockDiffValidateRSP.h"
 #include "md/md_UnlockRoundREQ.h"
 #include "md/md_BlockStatusREQ.h"
 
-#include "md/md_ConfirmLeaderREQ.h"
-#include "md/md_ConfirmLeaderRSP.h"
-// #include "md/md_LcEnvelopeREQ.h"
 #include "blockMeta.h"
 
 

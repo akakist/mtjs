@@ -4,8 +4,6 @@
 #include "md_BlockAcceptedREQ.h"
 #include "blst_cp.h"
 #include "md_attachment_data.h"
-#include "md_BlockDBStore.h"
-#include "md_LeaderCert.h"
 namespace MsgData
 {
     struct BlockDiffValidateREQ: public Base

@@ -1,22 +1,15 @@
 #include "msgFactory.h"
 #include "msg.h"
 #include "md/md_HeartBeatREQ.h"
-#include "md/md_HeartBeatRSP.h"
 #include "md/md_GetTxREQ.h"
 #include "md/md_GetTxRSP.h"
-#include "md/md_ValidateBlockREQ.h"
 #include "md/md_ValidateBlockRSP.h"
 #include "md/md_BlockAcceptedREQ.h"
 
-#include "md/md_ConfirmLeaderREQ.h"
-#include "md/md_ConfirmLeaderRSP.h"
 #include "md/md_TX.h"
 #include "md/md_GetUserNonceREQ.h"
 #include "md/md_GetUserNonceRSP.h"
 // #include "md/md_LcEnvelopeREQ.h"
-#include "md/md_BlockDiffValidateREQ.h"
-#include "md/md_BlockDiffValidateRSP.h"
-#include "md/md_BlockDBStore.h"
 
 
 #include "md/md_GetNodeInfoREQ.h"
@@ -41,24 +34,22 @@
 #include "md/md_ScanRSP.h"
 #include "md/md_UnlockRoundREQ.h"
 #include "md/md_BlockStatusREQ.h"
+#include "md/md_BlockDiffValidateREQ.h"
+#include "md/md_ValidateBlockREQ.h"
 
 
 
 MsgFactory::MsgFactory()
 {
     registerMsg(msgid::HeartBeatREQ, MsgData::HeartBeatREQ::construct);
-    registerMsg(msgid::HeartBeatRSP, MsgData::HeartBeatRSP::construct);
     registerMsg(msgid::GetTxREQ, MsgData::GetTxREQ::construct);
     registerMsg(msgid::GetTxRSP, MsgData::GetTxRSP::construct);
     registerMsg(msgid::ValidateBlockREQ, MsgData::ValidateBlockREQ::construct);
     registerMsg(msgid::ValidateBlockRSP, MsgData::ValidateBlockRSP::construct);
     registerMsg(msgid::BlockAcceptedREQ, MsgData::BlockAcceptedREQ::construct);
-    // registerMsg(msgid::ConfirmLeaderREQ, MsgData::ConfirmLeaderREQ::construct);
-    // registerMsg(msgid::ConfirmLeaderRSP, MsgData::ConfirmLeaderRSP::construct);
     registerMsg(msgid::TX, MsgData::TX::construct);
     registerMsg(msgid::GetUserNonceREQ, MsgData::GetUserNonceREQ::construct);
     registerMsg(msgid::GetUserNonceRSP, MsgData::GetUserNonceRSP::construct);
-    // registerMsg(msgid::LcEnvelopeREQ, MsgData::LcEnvelopeREQ::construct);
 
     registerMsg(msgid::GetNodeInfoREQ, MsgData::GetNodeInfoREQ::construct);
     registerMsg(msgid::GetNodeInfoRSP, MsgData::GetNodeInfoRSP::construct);

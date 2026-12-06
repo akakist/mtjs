@@ -15,7 +15,6 @@
 #include "CONTRACT_DATA_id.h"
 #include "md/md_BlockAcceptedREQ.h"
 #include "md/md_ValidateBlockRSP.h"
-#include "md/md_BlockDiffValidateRSP.h"
 
 #include "bc_contract_balance.h"
 #include "bc_state.h"

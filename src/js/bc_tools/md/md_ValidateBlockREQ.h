@@ -1,7 +1,6 @@
 #pragma once
 #include "md_Base.h"
 #include "md_HeartBeatREQ.h"
-#include "md_LeaderCert.h"
 namespace MsgData
 {
     struct ValidateBlockREQ: public Base

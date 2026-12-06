@@ -756,24 +756,6 @@ bool Node::Service::RequestIncoming(const httpEvent::RequestIncoming* e)
     rsp.make_response(R"({"error":"not found"})");
     return true;
 }
-#ifdef KALL
-void Node::Service::do_request_for_transactions(MsgData::HeartBeatREQ* hb, const REF_getter<BlockMetaFull>& meta)
-{
-    MUTEX_INSPECTOR;
-
-    REF_getter<MsgData::GetTxREQ> rt = new MsgData::GetTxREQ();
-    rt->hb = hb;
-    auto n=cells::getNodeNoCreateConst(root.get(), db_state.get(), this_node_name);
-    if(!n.valid())
-        throw CommonError("if(!n) @330944");
-    rt->ip=n->get_ip();
-    // li.request_for_transactions_time = iUtils->getNow().v;
-
-    // GetTx только к живым (после стадии пинга bt.alive собран)
-    auto &bt = l_blocks[prev_root_hash_Z()];
-    broadcast_MsgEvent_via_broadcaster(rt.get(), meta->tree_all_nodes);
-}
-#endif
 THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::HeartBeatREQ> &lc, MsgData::ValidateBlockREQ* txs)
 {
     MUTEX_INSPECTOR;
@@ -1407,101 +1389,6 @@ void Node::Service::broadcastCurrentBlockStatus(bool )
 
     }
 
-    // Новые tx. Если их больше нет, а субблоки уже были — блок закрыт.
-    // if(!round_finished)
-#ifdef KALL    
-    {
-        // оффер из ещё не разосланных tx
-        REF_getter<MsgData::ValidateBlockREQ> offer=new MsgData::ValidateBlockREQ;
-        offer->heart_beat=bt.block_status->hb;   // хеш оффера уникален за счёт hb раунда (важно для пустого)
-
-        auto txs=collectTx();
-        for(auto& t: txs)
-        {
-            if(!tx_sent.count(t->getHash()))
-            {
-                offer->transaction_bodies.push_back(t);
-                tx_sent.insert(t->getHash());
-            }
-        }
-
-        if(!offer->transaction_bodies.empty())
-        {
-            // лидер тоже валидатор: оффер кладём себе в кеш и рассылаем всем
-            auto oh=offer->getHash();
-            data_cache_add(oh, offer.get());
-            broadcast_MsgEvent_via_broadcaster(offer.get(), mf->tree_all_nodes);
-
-            bt.block_status->batch_hash=oh;   // пока один батч: оффер блока = батч
-            REF_getter<MsgData::SubblockAccepted> sb=new MsgData::SubblockAccepted;
-            sb->offer_hash=oh;
-            round->subblocks[round->subblocks.size()]=sb.get();
-            logNode("[blockstatus] offer %s txs=%zu subblocks=%zu",
-                    sb->offer_hash.str().c_str(), offer->transaction_bodies.size(), round->subblocks.size());
-        }
-        else if(!round->subblocks.empty())
-        {
-            // новых tx нет, но субблоки уже были — закрываем блок
-            round_finished=true;
-        }
-    }
-#endif
-    // Эквивокация в accept-субблоке -> отдельный слэш-субблок следующим индексом.
-    // Создаёт ТОЛЬКО лидер (он видит все голоса); ноды проверяют evidence.
-#ifdef KALL
-    {
-        bool have_slash=false;
-        for(auto& z: round->subblocks)
-            if(dynamic_cast<MsgData::SubblockSlashed*>(z.second.get()))
-                have_slash=true;
-        if(!have_slash && !round->subblocks.empty())
-        {
-            auto& last=round->subblocks.rbegin()->second;
-            if(auto* acc=dynamic_cast<MsgData::SubblockAccepted*>(last.get()))
-            {
-                std::map<NODE_id,int> cnt;
-                for(auto& z: acc->accepted)
-                    for(auto& n: z.second->node_validators)
-                        if(mf->isMemberCommitte(n))
-                            cnt[n]++;
-                std::set<NODE_id> slashed;
-                for(auto& z: cnt)
-                    if(z.second>1)
-                        slashed.insert(z.first);
-                if(!slashed.empty())
-                {
-                    MsgData::SubblockSlashed* sl=new MsgData::SubblockSlashed;
-                    sl->evidence=acc->accepted;
-                    sl->nodes=slashed;
-                    round->subblocks[round->subblocks.size()]=sl;
-                    logNode("[blockstatus] round %d: эквивокация %zu -> слэш-субблок %zu",
-                            mf->round, slashed.size(), round->subblocks.size()-1);
-                }
-            }
-        }
-    }
-#endif
-    // Раунд закрыт решением лидера: статус is_finished + финальный (пустой)
-    // субблок. Он исполняется как обычный accept (execute_block с нулём tx),
-    // поэтому срабатывает блочная бухгалтерия (block_height, mark_activity) —
-    // иначе last_update нод протухает и vne пустеет.
-#ifdef KALL    
-    if(round_finished && !bt.block_status->is_finished)
-    {
-        bt.block_status->is_finished=true;
-
-        REF_getter<MsgData::ValidateBlockREQ> foff=new MsgData::ValidateBlockREQ;
-        foff->heart_beat=bt.block_status->hb;
-        auto fh=foff->getHash();
-        data_cache_add(fh, foff.get());
-        broadcast_MsgEvent_via_broadcaster(foff.get(), mf->tree_all_nodes);
-
-        REF_getter<MsgData::SubblockAccepted> fb=new MsgData::SubblockAccepted;
-        fb->offer_hash=fh;
-        round->subblocks[round->subblocks.size()]=fb.get();
-        logNode("[blockstatus] round %d: финальный (пустой) субблок %s", mf->round, fh.str().c_str());
-    }
-#endif
     broadcast_MsgEvent_via_broadcaster(bt.block_status.get(), mf->tree_all_nodes);
 }
 
@@ -1607,8 +1494,6 @@ std::optional<std::string> Node::Service::execute_tx_commands(b_params &b, t_par
                     JSI_FreeValue(cc->ctx, result);
                     return "contract call failed: " + contract_str + "." + method_str + (emsg.empty() ? "" : ": " + emsg);
                 }
-                // logNode("execute_tx_commands: contract=%s method=%s index=%d ext_ctx.emits.size=%d",
-                    // contract_str.c_str(), method_str.c_str(), (int)index, (int)ext_ctx.emits.size());
                 for (auto& ev : ext_ctx.emits)
                 {
                     DBG(logNode("  emit: %s = %s", ev.name.c_str(), ev.value.c_str()));
@@ -1771,8 +1656,7 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
             return e;
         i128 bal1 = i128(0);
         {  bal1 = uu->balance; }
-        #ifdef DEBUG
-        logNode("[t] tx=%s value=%lld gasLimitTokens=%lld priority=%lld gasLimit_gas=%lld gpt=%lld "
+        DBG(logNode("[t] tx=%s value=%lld gasLimitTokens=%lld priority=%lld gasLimit_gas=%lld gpt=%lld "
                 "gasUsed=%lld rollback=%d total=%lld spentTokens=%lld value_spent=0 bal %lld->%lld status=err msg=\"%s\"",
                 base16::encode(tx_id.container).c_str(),
                 (long long)value, (long long)gasLimitTokens, (long long)priority,
@@ -1780,8 +1664,7 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
                 (long long)(gas_per_token_base * (100 - priority) / 100),
                 (long long)t.gasUsed, (int)t.roll->size(), (long long)t.gasUsed,
                 (long long)spent,
-                bal0.toInt64(), bal1.toInt64(), msg.c_str());
-#endif
+                bal0.toInt64(), bal1.toInt64(), msg.c_str()));
                 return msg;
     };
     // std::set<REF_getter<data_base>> deteled_granules;
@@ -1826,8 +1709,7 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
                     base16::encode(blake2b_hash(z.second).container).substr(0,16).c_str());
     }
     db_to_save_Z.add(db_dump);
-#ifdef DEBUG
-    logNode("[t] tx=%s value=%lld gasLimitTokens=%lld priority=%lld gasLimit_gas=%lld gpt=%lld "
+    DBG(logNode("[t] tx=%s value=%lld gasLimitTokens=%lld priority=%lld gasLimit_gas=%lld gpt=%lld "
             "gasUsed=%lld db_dump=%d total=%lld spentTokens=%lld value_spent=%lld bal %lld->%lld status=ok",
             base16::encode(tx_id.container).c_str(),
             (long long)value, (long long)gasLimitTokens, (long long)priority,
@@ -1835,8 +1717,7 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
             (long long)(gas_per_token_base * (100 - priority) / 100),
             (long long)(t.gasUsed - db_dump.size()), (int)db_dump.size(), (long long)t.gasUsed,
             (long long)spent, (long long)(value - t.value),
-            bal0.toInt64(), bal1.toInt64());
-#endif
+            bal0.toInt64(), bal1.toInt64()));
     return std::nullopt;
 }
 
