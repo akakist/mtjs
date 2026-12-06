@@ -37,8 +37,8 @@ const char *msgName(int id)
         return "GetUserNonceRSP";
     case msgid::GetUserNonceREQ:
         return "GetUserNonceREQ";
-    case msgid::LcEnvelopeREQ:
-        return "LcEnvelopeREQ";
+    // case msgid::LcEnvelopeREQ:
+    //     return "LcEnvelopeREQ";
     case msgid::BlockDiffValidateREQ:
         return "BlockDiffValidateREQ";
     case msgid::BlockDiffValidateRSP:

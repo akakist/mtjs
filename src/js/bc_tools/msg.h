@@ -74,7 +74,7 @@ namespace msgid
         attachment_data=13,
         GetUserNonceREQ=14, GetUserNonceRSP=15,
 
-        LcEnvelopeREQ=16,
+        // LcEnvelopeREQ=16,
 
         BlockDiffValidateREQ=17, BlockDiffValidateRSP=18,
         // LeaderCert = 20,

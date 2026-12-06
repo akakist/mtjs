@@ -13,7 +13,7 @@
 #include "md/md_TX.h"
 #include "md/md_GetUserNonceREQ.h"
 #include "md/md_GetUserNonceRSP.h"
-#include "md/md_LcEnvelopeREQ.h"
+// #include "md/md_LcEnvelopeREQ.h"
 #include "md/md_BlockDiffValidateREQ.h"
 #include "md/md_BlockDiffValidateRSP.h"
 #include "md/md_BlockDBStore.h"
@@ -58,7 +58,7 @@ MsgFactory::MsgFactory()
     registerMsg(msgid::TX, MsgData::TX::construct);
     registerMsg(msgid::GetUserNonceREQ, MsgData::GetUserNonceREQ::construct);
     registerMsg(msgid::GetUserNonceRSP, MsgData::GetUserNonceRSP::construct);
-    registerMsg(msgid::LcEnvelopeREQ, MsgData::LcEnvelopeREQ::construct);
+    // registerMsg(msgid::LcEnvelopeREQ, MsgData::LcEnvelopeREQ::construct);
 
     registerMsg(msgid::GetNodeInfoREQ, MsgData::GetNodeInfoREQ::construct);
     registerMsg(msgid::GetNodeInfoRSP, MsgData::GetNodeInfoRSP::construct);
