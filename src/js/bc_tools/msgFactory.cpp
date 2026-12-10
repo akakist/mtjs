@@ -4,7 +4,7 @@
 #include "md/md_GetTxREQ.h"
 #include "md/md_GetTxRSP.h"
 #include "md/md_ValidateBlockRSP.h"
-#include "md/md_BlockAcceptedREQ.h"
+#include "md/md_ValidateBlockCERT.h"
 
 #include "md/md_TX.h"
 #include "md/md_GetUserNonceREQ.h"
@@ -35,7 +35,8 @@
 #include "md/md_UnlockRoundREQ.h"
 #include "md/md_BlockStatusREQ.h"
 #include "md/md_BlockDiffValidateREQ.h"
-#include "md/md_ValidateBlockREQ.h"
+#include "md/md_PushOffer.h"
+#include "md/md_BlockStart.h"
 
 
 
@@ -44,9 +45,8 @@ MsgFactory::MsgFactory()
     registerMsg(msgid::HeartBeatREQ, MsgData::HeartBeatREQ::construct);
     registerMsg(msgid::GetTxREQ, MsgData::GetTxREQ::construct);
     registerMsg(msgid::GetTxRSP, MsgData::GetTxRSP::construct);
-    registerMsg(msgid::ValidateBlockREQ, MsgData::ValidateBlockREQ::construct);
     registerMsg(msgid::ValidateBlockRSP, MsgData::ValidateBlockRSP::construct);
-    registerMsg(msgid::BlockAcceptedREQ, MsgData::BlockAcceptedREQ::construct);
+    registerMsg(msgid::ValidateBlockCERT, MsgData::ValidateBlockCERT::construct);
     registerMsg(msgid::TX, MsgData::TX::construct);
     registerMsg(msgid::GetUserNonceREQ, MsgData::GetUserNonceREQ::construct);
     registerMsg(msgid::GetUserNonceRSP, MsgData::GetUserNonceRSP::construct);
@@ -74,8 +74,13 @@ MsgFactory::MsgFactory()
     registerMsg(msgid::GetNodesREQ, MsgData::GetNodesREQ::construct);
     registerMsg(msgid::GetNodesRSP, MsgData::GetNodesRSP::construct);
     registerMsg(msgid::UnlockRoundREQ, MsgData::UnlockRoundREQ::construct);
-    registerMsg(msgid::BlockStatusREQ, MsgData::BlockStatusREQ::construct);
-    registerMsg(msgid::Round, MsgData::Round::construct);
+    // registerMsg(msgid::Round, MsgData::Round::construct);
     registerMsg(msgid::BlockInfo, MsgData::BlockInfo::construct);
     registerMsg(msgid::Integer, MsgData::Integer::construct);
+    registerMsg(msgid::BlockStartREQ, MsgData::BlockStartREQ::construct);
+    registerMsg(msgid::BlockStartRSP, MsgData::BlockStartRSP::construct);
+    registerMsg(msgid::BlockStartCERT, MsgData::BlockStartCERT::construct);
+    registerMsg(msgid::PushOfferREQ, MsgData::PushOfferREQ::construct);
+    registerMsg(msgid::PushOfferRSP, MsgData::PushOfferRSP::construct);
+    registerMsg(msgid::PushOfferCERT, MsgData::PushOfferCERT::construct);
 }

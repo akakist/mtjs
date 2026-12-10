@@ -3,11 +3,12 @@ add_library(node-serviceS STATIC
     node.cpp
     nodeService.cpp
     sync.cpp
-    heart_beat.cpp
+    hb.cpp
     client_node.cpp
     leader_node.cpp
     broadcaster.cpp
     tr_exec.cpp
     reader.cpp
     blocks.cpp
+    offer.cpp
 )

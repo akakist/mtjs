@@ -5,14 +5,14 @@
 #include "normalizeNick.h"
 
 
-REF_getter<MsgData::BlockAcceptedREQ> load_last_block(IDatabase *db)
+REF_getter<MsgData::ValidateBlockCERT> load_last_block(IDatabase *db)
 {
     std::string buf;
     auto r=db->getGranule("...last_block...",&buf);
-    REF_getter<MsgData::BlockAcceptedREQ> last_block=nullptr;
+    REF_getter<MsgData::ValidateBlockCERT> last_block=nullptr;
     if(buf.size())
     {
-        last_block=new MsgData::BlockAcceptedREQ;
+        last_block=new MsgData::ValidateBlockCERT;
         inBuffer in(buf);
         // 
         last_block->unpack2(in);
@@ -25,7 +25,7 @@ REF_getter<MsgData::BlockAcceptedREQ> load_last_block(IDatabase *db)
     else logErr2("load lastblock fail");
     return last_block;
 }
-REF_getter<Cellable> getRoot(IDatabase *db, const REF_getter<MsgData::BlockAcceptedREQ>& pb)
+REF_getter<Cellable> getRoot(IDatabase *db, const REF_getter<MsgData::ValidateBlockCERT>& pb)
 {
     REF_getter<Cellable> r = new Cellable(NULL,"");
     std::string lb;

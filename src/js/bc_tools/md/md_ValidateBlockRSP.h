@@ -2,7 +2,7 @@
 #include "md_Base.h"
 
 #include "md_BlockInfo.h"
-#include "md_BlockAcceptedREQ.h"
+#include "md_ValidateBlockCERT.h"
 #include "md_TX.h"
 #include "blst_cp.h"
 #include "NODE_id.h"

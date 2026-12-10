@@ -236,11 +236,11 @@ namespace bcEvent
         {
             return new ClientTxSubscribeRSP(r);
         }
-        REF_getter<MsgData::BlockAcceptedREQ> block;
+        REF_getter<MsgData::ValidateBlockCERT> block;
         REF_getter<MsgData::attachment_data> att_data;
         
 
-        ClientTxSubscribeRSP(const REF_getter<MsgData::BlockAcceptedREQ> &_bs, 
+        ClientTxSubscribeRSP(const REF_getter<MsgData::ValidateBlockCERT> &_bs, 
              const REF_getter<MsgData::attachment_data> _att,
 
             const route_t &r)
@@ -429,13 +429,13 @@ namespace bcEvent
         {
             return NULL;
         }
-        StreamBlock(const REF_getter<MsgData::BlockAcceptedREQ> &_bs,
+        StreamBlock(const REF_getter<MsgData::ValidateBlockCERT> &_bs,
             const REF_getter<MsgData::attachment_data>& _att,
              const route_t &r)
             : NoPacked(bcEventEnum::StreamBlock, r), block(_bs),
             att(_att) {}
 
-        REF_getter<MsgData::BlockAcceptedREQ> block;
+        REF_getter<MsgData::ValidateBlockCERT> block;
         /// Аттачи блока в порядке стадий (subblock, accept -> slash).
         /// Каждый самодостаточен: tx_hashes и диффы клиент берёт из них.
         REF_getter<MsgData::attachment_data> att;
@@ -459,10 +459,10 @@ namespace bcEvent
     {
     public:
         static Base *construct(const route_t &r) { return new GetPrevBlockRSP(r); }
-        GetPrevBlockRSP(const REF_getter<MsgData::BlockAcceptedREQ> &_block, const route_t &r)
+        GetPrevBlockRSP(const REF_getter<MsgData::ValidateBlockCERT> &_block, const route_t &r)
             : Base(bcEventEnum::GetPrevBlockRSP, r), block(_block) {}
         /// @brief  заменить как договаривались
-        REF_getter<MsgData::BlockAcceptedREQ> block;
+        REF_getter<MsgData::ValidateBlockCERT> block;
         GetPrevBlockRSP(const route_t &r)
             : Base(bcEventEnum::GetPrevBlockRSP, r) {}
         void unpack(inBuffer &o) { o>>block; }
@@ -667,7 +667,7 @@ namespace bcEvent
         int64_t cnt;
         std::vector<std::pair<std::string,std::string>> v;
         bool done;
-        /// сериализованный MsgData::BlockAcceptedREQ — только при done=true.
+        /// сериализованный MsgData::ValidateBlockCERT — только при done=true.
         /// Без него клиент не может обновить prev_block/epoch, а значит и current_leader().
         std::string prev_block;
 

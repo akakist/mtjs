@@ -66,7 +66,7 @@
 #include <rocksdb/utilities/checkpoint.h>
 #include "s_key.h"
 #include "cells.h"
-
+#include "md_BlockStart.h"
 
 
 static REF_getter<ContractHost> make_node_contract_host(const REF_getter<IDatabase>& db) {
@@ -95,7 +95,8 @@ bool Node::Service::on_startService(const systemEvent::startService *)
         for (auto& z : http_granule_addr_)
             sendEvent(ServiceEnum::HTTP, new httpEvent::DoListen(z, sec, this));
         sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(TIMER_STALE_CLEANUP, NULL, NULL, 60.,(route_t) this));
-        sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(TIMER_BLOCK_STATUS, NULL, NULL, 0.2, this));
+        // sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(TIMER_BLOCK_STATUS, NULL, NULL, 0.2, this));
+        sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(timers::TIMER_BLOCK_START, NULL, NULL, 0.2, this));
         prev_block=load_last_block(db_state.get());
         // block_lock=load_signed_block(db_state.get());   // legacy-ключ
         // loadCliVote();                                   // голоса cli (приоритетнее)
@@ -190,65 +191,24 @@ bool Node::Service::AddTxREQ(const bcEvent::AddTxREQ *e)
     return true;
 }
 
-std::vector<REF_getter<MsgData::TX>> Node::Service::collectTx()
-{
-    MUTEX_INSPECTOR;
-    std::map<std::string, std::map<int64_t, std::vector<REF_getter<MsgData::TX>>>> ordered;
-    for (auto &z : transaction_pool) {
-        auto sk = z.second->getSenderKey();
-        if (!sk) {
-            logNode("collectTx: skip tx %s (no sender)",
-                    base16::encode(z.first.container).c_str());
-            continue;
-        }
-        int64_t nonce = 0;
-        auto err = z.second->getNonce(nonce);
-        if (err) {
-            logNode("collectTransactions: skip tx %s (getNonce: %s)",
-                    base16::encode(z.first.container).c_str(), err->c_str());
-            continue;
-        }
-        ordered[sk->first][nonce].push_back(z.second);
-    }
-    transaction_pool.clear();
-    std::vector<REF_getter<MsgData::TX>> out;
-    // Ограничиваем блок: тяжёлый блок не успевает в block-expiry -> fail leader -> стол.
-    for (auto &x : ordered) {
-        for (auto &y : x.second) {
-            for (auto &z : y.second) {
-                // всё возвращаем в пул (принятые удалит обработчик блока),
-                // но в блок берём не больше лимита
-                transaction_pool.insert_or_assign(z->getHash(), z);
-                if (out.size() < (size_t)MAX_TXS_PER_BLOCK) out.push_back(z);
-            }
-        }
-    }
-    DBG(logNode("collectTransactions: collected %zu (from %zu)",
-            out.size(), transaction_pool.size());)
-    return out;
-}
-
 
 // TODOY: сделано — фильтрация дерева рассылки по «живым» убрана совсем.
 // Сейчас рассылка идёт по всему vne; вернуть можно, если понадобится.
 bool Node::Service::on_timer(const timerEvent::TickTimer *e)
 {
     MUTEX_INSPECTOR;
-    if (e->tid == TIMER_BLOCK_STATUS) 
+    if(e->tid==timers::TIMER_BLOCK_START)
     {
-        auto mf=getMetaFull();
-        if(mf->leader().name==this_node_name)
-        {
-            // 2.5с от начала слота — жёсткий дедлайн; «новых tx нет» ловится внутри broadcast.
-            bool fin = getNow() > mf->subblock_deadline();
-            broadcastCurrentBlockStatus(fin);
-        }
+        MUTEX_INSPECTOR;
+        TIMER_BLOCK_START();
+
         return true;
     }
     if (e->tid == TIMER_STALE_CLEANUP) {
         MUTEX_INSPECTOR;
         cleanup_stale(getNow().v);
         {
+        MUTEX_INSPECTOR;
             const int64_t now = getNow().v;
             const int64_t ttl = (int64_t)DATA_CACHE_TTL_SEC * 1000000;
             for (auto it = data_cache.begin(); it != data_cache.end(); )
@@ -286,8 +246,27 @@ bool Node::Service::on_alarm(const timerEvent::TickAlarm *e)
 
     switch (e->tid)
     {
+    case timers::ALARM_VALIDATE_BLOCK_END:
+    {
+        MUTEX_INSPECTOR;
+        ALARM_VALIDATE_BLOCK_END();
+        return true;
+    }
+    case timers::ALARM_OFFER_END:
+    {
+        MUTEX_INSPECTOR;
+        ALARM_OFFER_END();
+        return true;
+    }
+    case timers::ALARM_BLOCK_START_END:
+    {
+        MUTEX_INSPECTOR;
+        ALARM_BLOCK_START_END();
+        return true;
+    }
     case timers::ALARM_SYNC_WATCHDOG:
     {
+        MUTEX_INSPECTOR;
         if(!sync_in_progress)
             return true;
         logNode("sync watchdog: no activity for %.1f s — aborting sync, root from DB",SYNC_WATCHDOG_SEC);
@@ -297,6 +276,7 @@ bool Node::Service::on_alarm(const timerEvent::TickAlarm *e)
     }
     case timers::ALARM_DL_TIMEOUT:
     {
+        MUTEX_INSPECTOR;
         int64_t id = atoll(e->data->container.c_str());
         auto it = dl_tasks.find(id);
         if (it != dl_tasks.end())
@@ -552,13 +532,16 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
     {
         switch (msg->type)
         {
-        case msgid::BlockStatusREQ:
-            return BlockStatusREQ(static_cast<const MsgData::BlockStatusREQ *>(msg.get()), m->node_signer, m->route, m);
-        case msgid::ValidateBlockREQ:
-            // last_activity_time=iUtils->getNow().v;
-            return ValidateBlockREQ(static_cast<const MsgData::ValidateBlockREQ *>(msg.get()), m->node_signer, m->route);
-        // case msgid::BlockAcceptedREQ:
-        //     return BlockAcceptedREQ(static_cast<const MsgData::BlockAcceptedREQ *>(msg.get()), m->node_signer, m->route);
+        case msgid::BlockStartCERT:
+            return BlockStartCERT(static_cast<const MsgData::BlockStartCERT *>(msg.get()), m->node_signer, m->route);
+        case msgid::ValidateBlockRSP:
+            return ValidateBlockRSP(static_cast<const MsgData::ValidateBlockRSP *>(msg.get()), m->node_signer, m->route);
+        case msgid::BlockStartREQ:
+            return BlockStartREQ(static_cast<const MsgData::BlockStartREQ *>(msg.get()), m->node_signer, m->route);
+        case msgid::PushOfferCERT:
+            return PushOfferCERT(static_cast<const MsgData::PushOfferCERT *>(msg.get()), m->node_signer, m->route);
+        case msgid::PushOfferREQ:
+            return PushOfferREQ(static_cast<const MsgData::PushOfferREQ *>(msg.get()), m->node_signer, m->route);
         case msgid::BlockDiffValidateREQ:
             return BlockDiffValidateREQ(static_cast<const MsgData::BlockDiffValidateREQ *>(msg.get()), m->node_signer, m->route);
 
@@ -572,8 +555,8 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
         switch (msg->type)
         {
         case msgid::GetTxREQ:
-        case msgid::ValidateBlockREQ:
-        case msgid::BlockAcceptedREQ:
+        case msgid::PushOfferREQ:
+        case msgid::ValidateBlockCERT:
         // case msgid::ConfirmLeaderREQ:
 
         default:
@@ -612,6 +595,10 @@ bool Node::Service::NodeMsgRSP(const bcEvent::NodeMsgRSP *m)
 
     switch (id)
     {
+    case msgid::PushOfferRSP:
+        return PushOfferRSP(static_cast<const MsgData::PushOfferRSP *>(ee.get()), m->node_signer, m->route);
+    case msgid::BlockStartRSP:
+        return BlockStartRSP(static_cast<const MsgData::BlockStartRSP *>(ee.get()), m->node_signer, m->route);
     case msgid::GetTxRSP:
         return GetTxRSP(static_cast<const MsgData::GetTxRSP *>(ee.get()), m->node_signer, m->route);
     case msgid::ValidateBlockRSP:
@@ -748,20 +735,36 @@ bool Node::Service::RequestIncoming(const httpEvent::RequestIncoming* e)
     rsp.make_response(R"({"error":"not found"})");
     return true;
 }
-THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::HeartBeatREQ> &lc, MsgData::ValidateBlockREQ* txs)
+THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::HeartBeatREQ> &lc, MsgData::PushOfferREQ* txs)
 {
     MUTEX_INSPECTOR;
-    if (getenv("MTJS_TREE_DUMP"))
-        logNode("[TRACE execute_block] begin txs=%zu", (size_t)txs->transaction_bodies.size());
+    if (prev_block.valid())
+    {
+        std::string nv;
+        for (auto& z : prev_block->node_validators) nv += z.container.substr(0,8) + ",";
+        DBG(logNode("[DIAG] prev node_validators(%zu): %s", prev_block->node_validators.size(), nv.c_str()));
+    }
+    
+    DBG(logNode("[TRACE execute_block] begin txs=%zu", (size_t)txs->transaction_bodies.size()));
     // logNode("[execute_block] sender %s",b.)
     {
-        auto st = cells::getStateNoCreate(root.get(), db_state.get(), NULL, b.blockStatusREQ->hb->block_timestamp);
+        auto st = cells::getStateNoCreate(root.get(), db_state.get(), NULL, b.hb->block_timestamp);
         auto bh=lc->new_epoch;
         if (st.valid()) {
             
             st->block_height=bh;
         }
     }
+    #ifdef DEBUG
+    {
+        std::vector<std::string> ks;
+        for (auto& z : db_to_save_Z.cells) if (z.first.size()==32) ks.push_back(z.first);
+        std::sort(ks.begin(), ks.end());
+        std::string all;
+        for (auto& k : ks) { all += k; for (auto& z : db_to_save_Z.cells) if (z.first==k) { all += z.second; break; } }
+        logNode("[DIAG] execute_block IN: cells=%zu leaves=%zu hash=%s", (size_t)db_to_save_Z.cells.size(), ks.size(), blake2b_hash(all).str().c_str());
+    }
+    #endif
     DBG(logNode("execute_block: tx_count=%zu", (size_t)txs->transaction_bodies.size()));
 
     // Nonce повышаем после всех tx: внутри цикла u взят до execute_transaction,
@@ -851,12 +854,11 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
     // Фаза block-level изменений — вне tx: nonce, затем награды.
     for (auto& a : nonce_bumps)
     {
-        auto u = cells::getAddressStateNoCreate(root.get(), db_state.get(), a, NULL, b.blockStatusREQ->hb->block_timestamp);
+        auto u = cells::getAddressStateNoCreate(root.get(), db_state.get(), a, NULL, b.hb->block_timestamp);
         if (!u.valid()) { logNode("execute_block: nonce bump: address not found"); continue; }
         u->incNonce();
     }
     {
-        auto& bt=l_blocks[prev_root_hash_Z()];
         // bt.pending_fees+=i128(b.node_rewards);
         if(txs->transaction_bodies.empty())
         {
@@ -875,12 +877,52 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
         // «пропустившими». Правильный вход — node_diff_validators (все, кто
         // ответил на BlockDiffValidateREQ).
         if (prev_block.valid()) {
-            std::set<NODE_id> alive_set(prev_block->node_validators.begin(),
-                                        prev_block->node_validators.end());
-            mark_activity(alive_set, NULL, b.blockStatusREQ->hb->block_timestamp);
+            // Детерминированный вход: комитет из состояния, а не локальный серт.
+            std::set<NODE_id> alive_set(b.meta->committe_members.begin(),
+                                        b.meta->committe_members.end());
+            // mark_activity(alive_set, NULL, b.hb->block_timestamp);
         }
     }
+    {
+        // Из чего складывается корень: сколько изменённых ячеек и какой длины ключи.
+        // Если short>0 — это изменения, которые НЕ попадут в аттач (фильтр 32 байта).
+        size_t l32=0, sh=0; std::string shk;
+        for (auto& z : db_to_save_Z.cells) {
+            if (z.first.size()==32) l32++;
+            else { sh++; if (sh<=8) { shk += base16::encode(z.first); shk += "/"; } }
+        }
+        logNode("execute_block: changed=%zu leaves32=%zu short=%zu shortkeys=%s",
+                (size_t)db_to_save_Z.cells.size(), l32, sh, shk.c_str());
+    }
     auto rh=proceed_merkle_on_transaction_pool_hashers(root,db_to_save_Z);
+    {
+#ifdef DEBUG        
+        std::vector<std::string> ks;
+        for (auto& z : db_to_save_Z.cells) if (z.first.size()==32) ks.push_back(z.first);
+        std::sort(ks.begin(), ks.end());
+        std::string all;
+        for (auto& k : ks) { all += k; for (auto& z : db_to_save_Z.cells) if (z.first==k) { all += z.second; break; } }
+        {
+            std::string dump;
+            for (auto& k : ks)
+            {
+                dump += base16::encode(k);            // полный ключ
+                dump += ":";
+                for (auto& z : db_to_save_Z.cells) if (z.first==k) { dump += base16::encode(z.second); break; }   // полное значение
+                dump += " ";
+            }
+
+            DBG(logNode("[DIAGDUMP] %s", dump.c_str()));
+        }
+#endif        
+        {
+            std::string ik; size_t inn=0;
+            for (auto& z : db_to_save_Z.cells)
+                if (z.first.size()<32) { ik += base16::encode(z.first); ik += base16::encode(z.second); inn++; }
+            logNode("[DIAG] execute_block INNER: n=%zu hash=%s", inn, blake2b_hash(ik).str().c_str());
+        }
+        DBG(logNode("[DIAG] execute_block OUT: cells=%zu leaves=%zu hash=%s root=%s", (size_t)db_to_save_Z.cells.size(), ks.size(), blake2b_hash(all).str().c_str(), rh.str().c_str()));
+    }
     return rh;
 }
 
@@ -892,9 +934,23 @@ void Node::Service::calc_fee_rewards_nodes(b_params &b, const REF_getter<MsgData
     auto nn=cells::getAllNodesConst(root.get(), db_state.get());
     auto local_prev_block=prev_block;
     std::set<NODE_id> ns;
+    // Награды — подписантам серта оффера (его хеш зафиксирован в BlockInfo),
+    // но только тем, кто входит в комитет этого блока. Набор детерминирован.
+    std::set<NODE_id> pay;
+    if(b.offer_cert.valid())
+    {
+        for(auto& n: b.offer_cert->nodes)
+            if(b.meta->isMemberCommitte(n))
+                pay.insert(n);
+    }
+    if(pay.empty())
+    {
+        logNode("calc_fee_rewards: no paid signers in committee, fallback to committee");
+        pay=b.meta->committe_members;
+    }
     if(local_prev_block.valid())
     {
-        for(auto& z:local_prev_block->node_validators)
+        for(auto& z:pay)
         {
             ns.insert(z);
             auto n=cells::getNodeNoCreateConst(root.get(), db_state.get(),z);
@@ -903,14 +959,14 @@ void Node::Service::calc_fee_rewards_nodes(b_params &b, const REF_getter<MsgData
 
             total_staked+=n->get_full_stake();
         }
-        for(auto& z:local_prev_block->node_validators)
+        for(auto& z:pay)
         {
             auto n=cells::getNodeNoCreateConst(root.get(), db_state.get(),z);
             if(!n.valid())
                 throw CommonError("if(!n.valid())00@@");
 
             auto portion=n->get_full_stake()*total_fees/total_staked;
-            auto u = cells::getAddressStateNoCreate(root.get(), db_state.get(),n->get_owner(), NULL, b.blockStatusREQ->hb->block_timestamp);
+            auto u = cells::getAddressStateNoCreate(root.get(), db_state.get(),n->get_owner(), NULL, b.hb->block_timestamp);
             if (u.valid()) {
                 {
                     
@@ -934,7 +990,7 @@ void Node::Service::calc_fee_rewards_nodes(b_params &b, const REF_getter<MsgData
 #include <stdlib.h>
 // TODOU: сделано — isNodeGreater не используется, удалён.
 // (сравнение по позиции в дереве делает mark_activity/filter через position_of_node)
-bool Node::Service::verify_block_all(const REF_getter<MsgData::BlockAcceptedREQ> &lc)
+bool Node::Service::verify_block_all(const REF_getter<MsgData::ValidateBlockCERT> &lc)
 {
     /// Проверка prev_block: кворум >67% по node_diff_validators + агрегат над hash(BlockInfo).
     /// BlockInfo содержит att_data_hash и new_root_hash1 — проверяются и хеш аттача, и корень.
@@ -986,8 +1042,10 @@ bool Node::Service::GetPrevBlockREQ(const bcEvent::GetPrevBlockREQ *e)
 {
     MUTEX_INSPECTOR;
     logNode("GetPrevBlockREQ: asked hash=%s", e->hash.str().c_str());
-    REF_getter<MsgData::BlockAcceptedREQ> blk;
-    if (prev_block.valid() &&
+    REF_getter<MsgData::ValidateBlockCERT> blk;
+    if(e->hash.container.empty())
+        blk = prev_block;                       // «дай свой последний»
+    else if (prev_block.valid() &&
         prev_block->blockInfo->new_root_hash1 == e->hash)
         blk = prev_block;
     logNode("GetPrevBlockREQ: reply=%s local_prev=%s",
@@ -995,6 +1053,52 @@ bool Node::Service::GetPrevBlockREQ(const bcEvent::GetPrevBlockREQ *e)
             prev_block.valid() ? prev_root_hash_Z().str().c_str() : "none");
     passEvent(new bcEvent::GetPrevBlockRSP(blk, poppedFrontRoute(e->route)));
     return true;
+}
+
+int64_t Node::Service::catchup_skip_until()
+{
+    static std::map<std::string,int64_t> cache;
+    auto it=cache.find(this_node_name.container);
+    if(it!=cache.end()) return it->second;
+    int64_t v=0;
+    const char* sn=getenv("MTJS_SKIP_NODE");
+    const char* sb=getenv("MTJS_SKIP_BLOCKS");
+    if(sn && sb && this_node_name.container==std::string(sn))
+        v=atoll(sb);
+    if(v>0) logNode("[SKIP] node %s ignores blocks up to epoch %lld", this_node_name.container.c_str(), (long long)v);
+    cache[this_node_name.container]=v;
+    return v;
+}
+
+bool Node::Service::verify_block_cert(const REF_getter<MsgData::ValidateBlockCERT>& c, BlockMetaFull* mf)
+{
+    if(!c.valid() || !c->blockInfo.valid() || !c->blockInfo->heart_beat.valid())
+        return false;
+    std::vector<blst_cpp::PublicKey> pks;
+    i128 stake=i128(0);
+    for(auto& n: c->node_validators)
+    {
+        auto p=mf->getBlsPk(n);
+        if(!p)
+        {
+            logNode("verify_block_cert: unknown signer %s -> reject", n.container.c_str());
+            return false;
+        }
+        pks.push_back(*p);
+        stake+=mf->getPrevStake(n);
+    }
+    if(pks.empty())
+        return false;
+    if(!c->agg_sig.verify(pks, c->blockInfo->getHash().container))
+    {
+        logNode("verify_block_cert: agg_sig verify failed");
+        return false;
+    }
+    bool ok = mf->full_stake_all.v ? (stake*100/mf->full_stake_all > QUORUM) : false;
+    logNode("verify_block_cert: epoch=%lld stake=%s/%s signers=%zu -> %d",
+            (long long)c->blockInfo->heart_beat->new_epoch, stake.str().c_str(),
+            mf->full_stake_all.str().c_str(), c->node_validators.size(), (int)ok);
+    return ok;
 }
 
 bool Node::Service::GetPrevBlockRSP(const bcEvent::GetPrevBlockRSP *e)
@@ -1013,6 +1117,17 @@ bool Node::Service::GetPrevBlockRSP(const bcEvent::GetPrevBlockRSP *e)
             (long long)hb->new_epoch, hb->prev_root_hash_1.str().c_str(),
             info->new_root_hash1.str().c_str(),
             (long long)epoch_current(), prev_root_hash_Z().str().c_str());
+
+    // Серт должен быть валиден по СВОЕМУ (старому) состоянию: подписи всех
+    // подписантов + кворум по знакомым стейкам. Иначе догон не начинаем.
+    {
+        auto mfv=getMetaFull();
+        if(!verify_block_cert(e->block, mfv.get()))
+        {
+            logNode("GetPrevBlockRSP: cert invalid by local state -> ignore (epoch=%lld)", (long long)hb->new_epoch);
+            return true;
+        }
+    }
 
     // не отстали — выходим
     if (hb->new_epoch <= epoch_current() && info->new_root_hash1 == prev_root_hash_Z())
@@ -1184,6 +1299,20 @@ bool Node::Service::on_GetHashedDataRSP(const bcEvent::GetHashedDataRSP *r)
         return true;
     }
     dl_task& t = it->second;
+    // Ключ здесь — запрошенный хеш, а не посчитанный: сверяем содержимое,
+    // иначе пир может подсунуть произвольные данные под нужный хеш.
+    auto got = r->data.valid() ? r->data->getHash() : THASH_id();
+    if(!r->data.valid() || got != it->second.need)
+    {
+        logNode("on_GetHashedDataRSP: hash mismatch want=%s got=%s -> drop",
+                it->second.need.str().c_str(), got.str().c_str());
+        t.done(false);
+        sendEvent(ServiceEnum::Timer,
+                  new timerEvent::StopAlarm(timers::ALARM_DL_TIMEOUT,
+                                            toRef(std::to_string(r->task_id)), this));
+        dl_tasks.erase(r->task_id);
+        return true;
+    }
     data_cache_add(it->second.need,r->data.get());
 
     t.done(true);
@@ -1223,88 +1352,15 @@ bool Node::Service::on_GetHashedDataRSP(const bcEvent::GetHashedDataRSP *r)
 }
 
 
-namespace
-{
-/// есть ли уже подпись ноды в субблоке (в любой из групп)
-bool round_signed_by(const REF_getter<MsgData::Round>& s, const NODE_id& n)
-{
-    // if(auto* sl=dynamic_cast<MsgData::SubblockSlashed*>(s.get()))
-    // {
-    //     for(auto& a: sl->votes)
-    //         return a.second->node_validators.count(n);
-    //     return false;
-    // }
-    // auto* sb=dynamic_cast<MsgData::SubblockAccepted*>(s.get());
-    // if(!sb) return false;
-    for(auto& a: s->accepted)
-    {
-        return a.second->node_validators.count(n);
-    }
-    return false;
-}
-}
-void Node::Service::finalize_round(int round, const route_t& route,
-                                  const REF_getter<MsgData::attachment_data>& att, const REF_getter<MsgData::BlockAcceptedREQ>& ba)
+void Node::Service::finalize_round(const REF_getter<MsgData::attachment_data>& att, const REF_getter<MsgData::ValidateBlockCERT>& ba)
 {
     MUTEX_INSPECTOR;
-    auto& bt=l_blocks[prev_root_hash_Z()];
-    if(!bt.block_status.valid() || !bt.block_status->hb.valid())
-        throw CommonError("finalize_round: no block_status/hb (round=%d)", round);
-    auto rit=bt.block_status->rounds.find(round);
-    if(rit==bt.block_status->rounds.end())
-        throw CommonError("finalize_round: round=%d not found", round);
-    // if(!cert.valid() || !cert->blockInfo.valid())
-    //     throw CommonError("finalize_round: no cert/blockInfo (round=%d) @#454", round);
-    auto& rd=rit->second;
-    // if(!rd->subblocks.eback()->last)
-    // {
-    //     // лидер ещё не закрыл цепочку субблоков — ждём
-    //     logNode("finalize_round: round=%d цепочка не закрыта (last не выставлен)", round);
-    //     return;
-    // }
-    // if(sync_in_progress)
-    // {
-    //     // штатная ситуация: синк идёт, финализацию отложим
-    //     logNode("finalize_round: sync in progress — пропуск");
-    //     return;
-    // }
-
+    // logNode("Node::Service::finalize_round @34");
     auto mf=getMetaFull();
+    auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
 
-    // Ожидаемый результат — из ПОСЛЕДНЕГО субблока раунда: если в нём есть слэш,
-    // берём вариант из мапы slash, иначе из accepted. Кворумы уже проверены
-    // в subblock_process, здесь только выбор победителя по стейку.
-    // auto& last_sb=rd->subblocks.back();
-    // auto winner_of=[&](std::map<THASH_id,REF_getter<MsgData::BlockAcceptedREQ>>& m)
-    //         -> REF_getter<MsgData::BlockAcceptedREQ>
-    // {
-    //     i128 mx=i128(0);
-    //     REF_getter<MsgData::BlockAcceptedREQ> w=nullptr;
-    //     for(auto& z: m)
-    //     {
-    //         i128 st=i128(0);
-    //         for(auto& v: z.second->node_validators) st+=mf->getPrevStake(v);
-    //         if(st>mx) { mx=st; w=z.second; }
-    //     }
-    //     return w;
-    // };
-
-    // REF_getter<MsgData::BlockAcceptedREQ> last_acc=
-    //     !last_sb->slash.empty() ? winner_of(last_sb->slash) : winner_of(last_sb->accepted);
-    // if(!last_acc.valid() || !last_acc->blockInfo.valid())
-    //     throw CommonError("finalize_round: последний субблок без валидного варианта (round=%d)", round);
-
-    // REF_getter<MsgData::BlockInfo> last_info=last_acc->blockInfo;
-    // // дифф-серт — тот же серт: в схеме одна мапа (accepted/slash)
-    // std::set<NODE_id> last_diff_validators=last_acc->node_validators;
-    // blst_cpp::AggregateSignature last_agg_diff=last_acc->agg_sig;
-
-    // Листья всех аттачей блока в порядке стадий: поздние перезаписывают ранние.
-    // Отдельных контейнеров на субблоки нет — источник истины это сами аттачи.
     std::map<std::string,std::string> leaves;
-    // for(auto& a: atts)
     {
-        // if(a.valid())
         {
             for(auto& z: att->diffs)
                 leaves[z.first]=z.second;
@@ -1340,51 +1396,6 @@ void Node::Service::finalize_round(int round, const route_t& route,
     commitFinalBlock(ba, att);
 }
 
-
-
-void Node::Service::broadcastCurrentBlockStatus(bool )
-{
-
-    auto & bt=l_blocks[prev_root_hash_Z()];
-    auto mf=getMetaFull();
-    if(mf->leader().name!=this_node_name)
-        return;
-    if(!bt.block_status.valid())
-    {
-        bt.block_status=new MsgData::BlockStatusREQ();
-        bt.block_status->hb=new MsgData::HeartBeatREQ(prev_root_hash_Z(),epoch_current(),iUtils->getNow());
-    }
-
-    auto& round=bt.block_status->rounds[mf->round];
-    if(!round.valid())
-    {
-        REF_getter<MsgData::ValidateBlockREQ> offer=new MsgData::ValidateBlockREQ;
-        offer->heart_beat=bt.block_status->hb;   // хеш оффера уникален за счёт hb раунда (важно для пустого)
-        auto txs=collectTx();
-        for(auto& t: txs)
-        {
-            if(!tx_sent.count(t->getHash()))
-            {
-                offer->transaction_bodies.push_back(t);
-                tx_sent.insert(t->getHash());
-            }
-        }
-        auto oh=offer->getHash();
-        data_cache_add(oh, offer.get());
-        broadcast_MsgEvent_via_broadcaster(offer.get(), mf->tree_all_nodes);
-
-        round=new MsgData::Round;
-        round->leader=this_node_name;
-        round->round_timestamp=getNow();
-        round->offer_hash=oh;
-
-        logNode("[blockstatus] offer %s txs=%zu",
-                    oh.str().c_str(), offer->transaction_bodies.size());
-
-    }
-
-    broadcast_MsgEvent_via_broadcaster(bt.block_status.get(), mf->tree_all_nodes);
-}
 
 void print_exception(JSIContext* ctx);
 
@@ -1473,7 +1484,7 @@ std::optional<std::string> Node::Service::execute_tx_commands(b_params &b, t_par
                 NodeMsgSource src(&t);
                 CONTRACT_id caller;
                 JSIValue result = cc->call_method(root.get(), method_str, params_packed, &src, 
-                                                           &call_stack, contractHost.get(), t.roll, caller, & b.fees, deleted_granules,b.blockStatusREQ->hb->block_timestamp);
+                                                           &call_stack, contractHost.get(), t.roll, caller, & b.fees, deleted_granules,b.hb->block_timestamp);
 
                 JSI_SetContextOpaque(cc->ctx, prev_ctx);
 
@@ -1557,7 +1568,7 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
     {
         // OrCreate: ячейка попадает в children_ptrs дерева, иначе мутация
         // остаётся на детачнутой копии и calc_tree_hash её не сохранит.
-        auto st = cells::getStateNoCreate(root.get(), db_state.get(), &roll, b.blockStatusREQ->hb->block_timestamp);
+        auto st = cells::getStateNoCreate(root.get(), db_state.get(), &roll, b.hb->block_timestamp);
         if (!st.valid()) 
             throw CommonError("if (!st.valid()) ");
         st->tx_count++;
@@ -1609,7 +1620,7 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
     }
     t.tx_index = 0; // TBD
 
-    auto uu = cells::getAddressStateNoCreate(root.get(), db_state.get(),senderAddress, t.roll,b.blockStatusREQ->hb->block_timestamp);
+    auto uu = cells::getAddressStateNoCreate(root.get(), db_state.get(),senderAddress, t.roll,b.hb->block_timestamp);
     if (!uu.valid())
         throw CommonError("if(!uu.valid())");
 
@@ -1643,7 +1654,7 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
         t.rollback();
         // uu указывал на data_base до отката; rollback (unpack_mx) заменил объект,
         // поэтому перечитываем сендера ЗАНОВО — иначе газ спишется в отвязанный объект.
-        uu = cells::getAddressStateNoCreate(root.get(), db_state.get(), senderAddress, t.roll, b.blockStatusREQ->hb->block_timestamp);
+        uu = cells::getAddressStateNoCreate(root.get(), db_state.get(), senderAddress, t.roll, b.hb->block_timestamp);
         // b.emit_tx(t.tx_id, "error", R"({"error":"%s"})", msg.c_str());
         int64_t spent = 0;
         if (auto e = charge_gas(gas_charged, spent))
@@ -1675,7 +1686,7 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
     _db_to_save db_dump;
     for(auto& z: deleted_granules)
     {
-        deleteGranule(z.get(),&roll,db_dump,t.b->blockStatusREQ->hb->block_timestamp);
+        deleteGranule(z.get(),&roll,db_dump,t.b->hb->block_timestamp);
     }
     root->calc_tree_hash(db_dump);
     // t.gasUsed += db_dump.size();
@@ -1844,6 +1855,7 @@ REF_getter<BlockMetaFull> Node::Service::getMetaFull(const THASH_id &meta_root_h
         }
     }
     {
+        DBG(logErr2("m->tree_all_nodes building from vne size %d",m->vne.size()));
         m->tree_all_nodes = buildTree(m->vne);
     }
 

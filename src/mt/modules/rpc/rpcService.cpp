@@ -164,7 +164,7 @@ bool RPC::Service::on_PacketOnConnector(const oscarEvent::PacketOnConnector* E)
             if(!e.valid())
             {
                 MUTEX_INSPECTOR;
-                logErr2("if(!e.valid())");
+                logErr2("if(!e.valid()) @#344");
                 return true;
             }
 
@@ -192,7 +192,7 @@ bool RPC::Service::on_PacketOnConnector(const oscarEvent::PacketOnConnector* E)
             REF_getter<Event::Base> e=iUtils->unpackEvent(buf);
             if(!e.valid())
             {
-                logErr2("if(!e.valid())");
+                logErr2("if(!e.valid()) @445");
                 return true;
             }
 

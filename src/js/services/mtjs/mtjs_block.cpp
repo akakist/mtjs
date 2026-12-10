@@ -14,7 +14,7 @@ extern JSValue mtjs_granule_unpack(JSContext* ctx, const std::string& container)
 JSClassID js_block_class_id = 0;
 
 struct JS_Block {
-    REF_getter<MsgData::BlockAcceptedREQ> ba2;
+    REF_getter<MsgData::ValidateBlockCERT> ba2;
     REF_getter<MsgData::attachment_data>   att;
     bool                                   finalized = false;
     ~JS_Block() {}
@@ -214,7 +214,7 @@ void register_block_class(JSContext* ctx)
 }
 
 JSValue js_block_new(JSContext* ctx,
-                     const REF_getter<MsgData::BlockAcceptedREQ>& ba2,
+                     const REF_getter<MsgData::ValidateBlockCERT>& ba2,
                      const REF_getter<MsgData::attachment_data>& att,
                      bool finalized)
 {

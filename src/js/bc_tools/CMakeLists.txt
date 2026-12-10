@@ -39,7 +39,6 @@ THASH_id.h
 TRANSACTION_id.h
 tree.h
 TypedStr.h
-md/md_LcEnvelopeREQ.h
 get_tariff.h
 yyjson_to_quickjs.cpp
 yyjson_to_quickjs.h

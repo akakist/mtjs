@@ -1,6 +1,5 @@
 #include "msg.h"
 #include "blake2bHasher.h"
-#include "md/md_BlockAcceptedREQ.h"
 
 
 thread_local MsgFactory msgFactory;
@@ -11,14 +10,12 @@ const char *msgName(int id)
     {
     case msgid::HeartBeatREQ:
         return "HeartBeatREQ";
-    case msgid::ValidateBlockREQ:
-        return "ValidateBlockREQ";
     case msgid::ValidateBlockRSP:
         return "ValidateBlockRSP";
     case msgid::BlockInfo:
         return "BlockInfo";
-    case msgid::BlockAcceptedREQ:
-        return "BlockAcceptedREQ";
+    case msgid::ValidateBlockCERT:
+        return "ValidateBlockCERT";
     case msgid::GetTxREQ:
         return "GetTxREQ";
     case msgid::GetTxRSP:
@@ -54,9 +51,15 @@ const char *msgName(int id)
     case msgid::GetGranuleREQ: return "GetGranuleREQ";
     case msgid::GetGranuleRSP: return "GetGranuleRSP";    
     case msgid::UnlockRoundREQ: return "UnlockRoundREQ";
-    case msgid::BlockStatusREQ: return "BlockStatusREQ";
+    // case msgid::BlockStatusREQ: return "BlockStatusREQ";
     case msgid::Round: return "Round";
     case msgid::Integer: return "Integer";
+    case msgid::BlockStartCERT: return "BlockStartCERT";
+    case msgid::BlockStartREQ: return "BlockStartREQ";
+    case msgid::BlockStartRSP: return "BlockStartRSP";
+    case msgid::PushOfferCERT: return "PushOfferCERT";
+    case msgid::PushOfferREQ: return "PushOfferREQ";
+    case msgid::PushOfferRSP: return "PushOfferRSP";
     default:
         return "unknown";
     }

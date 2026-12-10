@@ -1,547 +1,185 @@
-# CONSENSUS.md — консенсус субблоков (block-status)
+# CONSENSUS.md — MTJS consensus
 
-> **Живой документ.** Меняется схема — меняем и его.
-> Описывает целевую схему; код приводится к ней постепенно.
+> **Living document.** When the scheme changes, this changes too. It describes what
+> actually runs in the `new_consensus` branch, not the old subblock model.
 
-## Идея
+## 1. Idea
 
-Раунд блока собирается из **субблоков**. Субблок — это один оффер (пачка tx).
-В раунде их может быть много → комитет исполняет их параллельно, а некомитет
-параллельно применяет диффы. Отсюда высокая пропускная способность: узкое место —
-не «один блок на 5 секунд», а агрегация подписей по пачке офферов.
+**One offer = one block.**
 
-Лидер — только агрегатор: он собирает подписи и рассылает статус.
-Ничего, что влияет на безопасность, он не решает единолично — кворумы
-проверяет каждая нода сама.
+- The committee executes the offer and produces the new state.
+- Everyone else does not execute: they apply the diffs (attachment) and verify the root.
+- The leader only proposes the offer and collects certificates.
+- **Finality is collected by the nodes themselves**: each node broadcasts its own
+  signature over `BlockInfo` and aggregates the quorum locally. After the offer
+  certificate the leader is out of the finality path.
 
-## Термины
+## 2. Terms
 
-- **Комитет** — детерминированный набор на раунд (`committee_vne[0]` — лидер).
-- **Не-комитет** — остальные enabled-ноды.
-- **Стейк** — `prevStakes` (стейки предыдущего блока). **Текущим стейком кворум не считается.**
-- **Свёртка** — `proceed_merkle_on_transaction_pool_hashers` (листья → промежуточные узлы → корень).
+- **Epoch** — block number. Grows by one with every accepted block.
+- **Round** — an attempt to build a block on the same base:
+  `round = (now − previous block timestamp) / ROUND_DURATION`, `ROUND_DURATION = 5s`.
+  A new round means starting over from the same `prev_root`.
+- **Base (`prev_root`)** — the state root the block is built on.
+- **Committee** — deterministic node set for the epoch (see §3).
+- **Leader** — `committee_vne[round % n]`. In normal operation round = 0, so the
+  leader is stable; rotation kicks in only when block production stalls.
+- **Fold** — recomputing the root from the tree (`proceed_merkle_on_transaction_pool_hashers`).
 
-## Сертификат = `BlockInfo`
+## 3. Committee and leader
 
-`BlockInfo` же является `prev_block` узла (обёрнут в `BlockAcceptedREQ`:
-`blockInfo` + `node_validators` + `agg_sig`). Отдельного типа `BlockAccepted2REQ`
-с дифф-сертом больше нет — в схеме одна мапа, поэтому серт один.
+The committee is derived from state, deterministically:
 
-`BlockInfo` — единственный документ, который подписывают и комитет, и некомитет.
-В нём всё, что нужно для проверки блока:
+1. filter: `enabled && active && stake >= minstake`;
+2. pseudo-random order: `blake2b(node_id + prev_root)` (the round is **not** part of
+   the salt — otherwise the membership, not just the order, would change every round);
+3. the first `validator_count = live * validator_count_percent / 100` entries form the committee.
 
-| Поле | Источник |
+Leader — `committee_vne[round % n]`. Since `round` advances with the clock, a dead
+leader blocks at most one round: the next `TIMER_BLOCK_START` tick calls
+`getMetaFull()` again and picks a new leader.
+
+## 4. Flow
+
+```
+leader:
+  BlockStartREQ (hb: epoch, round, prev_root) ──► all nodes
+        ◄── BlockStartRSP (signature over hb_hash) — from nodes whose prev_root matches
+  [ 67% of signatures ] ──► BlockStartCERT
+
+  PushOfferREQ (tx bodies + BlockStartCERT) ──► committee
+        ◄── PushOfferRSP
+  [ 67% ] ──► PushOfferCERT  (built ONCE, no upgrades)
+  PushOfferCERT ──► all nodes
+
+all nodes:
+  committee: executes the offer → BlockInfo → BlockDiffValidateREQ (attachment) + ValidateBlockRSP
+  non-committee: applies the attachment using the cert → ValidateBlockRSP for the same BlockInfo
+
+each node:
+  accumulates ValidateBlockRSP → quorum_committe and quorum_all
+  once quorum_all > 67% → applies the block and commits the state
+```
+
+## 5. Objects
+
+### BlockInfo — signed by every node
+
+| Field | Meaning |
 |---|---|
-| `prev_state_root` | `blockInfo->heart_beat->prev_root_hash_1` |
-| `new_epoch` | `blockInfo->heart_beat->new_epoch` |
-| `new_state_root` | `blockInfo->new_root_hash1` |
-| `block_timestamp` | `blockInfo->heart_beat->block_timestamp` |
-| `att_data_hash` | `blockInfo->att_data_hash` |
-| `offer_hash` | `blockInfo->offer_hash` |
+| `new_root_hash1` | root after execution |
+| `att_data_hash` | attachment (diffs) hash |
+| `offer_hash` | offer (tx set) hash |
+| `offer_cert_hash` | hash of `PushOfferCERT` — pins **who** signed the offer (rewards, slashing) |
+| `prev_root` | base the block is built on |
+| `heart_beat` | epoch, round, `block_timestamp`, leader |
 
-Хеш сертификата: `hash(BlockInfo)`. Он же — ключ мап `accepted` / `slash`.
+### Three certificates
 
-## Структуры (цель)
-
-```cpp
-// серт одного варианта
-struct BlockAcceptedREQ {
-    REF_getter<BlockInfo> blockInfo;
-    std::set<NODE_id>     node_validators;   // кто подписал
-    blst_cpp::AggregateSignature agg_sig;    // агрегат ПОДПИСЕЙ этих нод
-};
-
-struct SubBlock {
-    int      round = 0;
-    int      subblock = 0;
-    THASH_id offer_hash;      // оффер, к которому относится субблок (у final — пустой)
-    THASH_id att_data_hash;   // аттач последней стадии
-
-    std::map<THASH_id, REF_getter<BlockAcceptedREQ>> accepted;  // ДО слэша
-    std::map<THASH_id, REF_getter<BlockAcceptedREQ>> slash;     // ПОСЛЕ слэша
-
-
-    void add_accepted(const THASH_id& h, const NODE_id& n,
-                      const blst_cpp::Signature& sig, BlockMetaFull* mf);
-    void add_slashed (const THASH_id& h, const NODE_id& n,
-                      const blst_cpp::Signature& sig, BlockMetaFull* mf);
-};
-```
-
-`node_validators` — **сет** (детерминированный порядок в `update()`).
-`accepted` одна, потому что комитет и некомитет подписывают **один и тот же** `BlockInfo`.
-Отдельных мап `double_signed_*` больше нет: эквивокация детектится по тому, что
-один подписант встречается в **разных** хешах одной мапы (`cnt[n] > 1`).
-`accept` и `slash` — разные мапы, поэтому подпись и `A`, и `B` эквивокацией не считается.
-
-**Финальный субблок** — отдельный субблок в конце цепочки с **пустым `offer_hash`**.
-Это **подписанный null-переход**: `BlockInfo.prev_root == new_root_hash1` (нет tx,
-нет изменения состояния). Признак конца раунда — `BlockStatusREQ::is_finished`
-(флаг на уровне статуса, не на субблоке). Серт финального субблока — доказательство
-перехода к новому блоку: он кладётся в `...last_block...`, становится `prev_block`,
-и его корень — якорь (`hb->prev_root_hash_1`) для следующего раунда.
-
-## Аттачи (`attachment_data`)
-
-Аттач — **самостоятельный переход состояния**. Внутри только листья:
-
-```cpp
-struct attachment_data {
-    EmitNode blockRoot;                        // эмиты: блок-левел + по tx (children[hex(txId)])
-    std::map<ADDRESS_id,int64_t> fees;
-    std::map<NODE_id,int64_t>    rewards;
-    std::vector<THASH_id> tx_hashes;           // тела tx на цепи НЕ хранятся
-    std::map<std::string,std::string> diffs;   // dbid(32) -> новый буфер листа
-};
-```
-
-Правила:
-
-- **Аттачи не связаны между собой и не накапливают эмиты.** Каждый субблок и
-  каждая стадия (accept / slash) дают свой аттач; «агрегирующего» аттача нет.
-- **Порядок — единственная связь.** Применять в порядке `(subblock, stage)`:
-  диффы каждого — дельта от состояния предыдущего.
-- `BlockInfo::att_data_hash` — хеш **одного** аттача (этой стадии). Покрывает
-  `blockRoot + fees + rewards + tx_hashes + diffs`.
-- Клиенту высылаются **все** аттачи блока, по порядку.
-- Тела tx клиенту не передаются: он получает `tx_hashes`
-  (`tx_hash = blake2b(tx_body)`) и может проверить включение; «расшифровка» —
-  только через эмиты (`blockRoot.children[hex(txId)].children[seq].emits`).
-- Внутренних узлов меркла в аттаче нет и быть не должно: они производные,
-  их родит свёртка.
-
-## Голос
-
-`ValidateBlockRSP` несёт `blockInfo`, `sig`, `node_validator`, `round`, `subblock`
-и поле **`slash`** (`false` — accept, `true` — slash).
-
-Лидер кладёт голос по `hash(blockInfo)` в `accepted` или `slash` — по полю `slash`.
-Все остальные это перепроверяют.
-
-## Кворумы
-
-Для варианта `h`:
-
-```cpp
-i128 stake_committee = 0, stake_all = 0;
-for (n : accepted[h]->node_validators) {
-    stake_all += prevStake(n);
-    if (isMemberCommitte(n)) stake_committee += prevStake(n);
-}
-committee_quorum = stake_committee * 100 / full_stake_committe > QUORUM;  // 67%
-all_quorum       = stake_all       * 100 / full_stake_all       > QUORUM;  // 67%
-```
-
-- **accept** валиден, когда оба кворума указывают на **один и тот же** `h`.
-- **slash** валиден, когда набран `all_quorum` (67% всей сети); слэшнутые скипаются.
-- Эквивокаторы (двойная подпись) **исключаются** из кворума.
-
-## Фазы
-
-```
-1) КОМИТЕТ:  исполнил оффер -> свёртка -> корень A
-             подпись ValidateBlockRSP(slash=false) -> accepted[A]
-
-2) НЕКОМИТЕТ: получил att_data -> применил диффы -> свёртка -> корень A
-             подпись ValidateBlockRSP(slash=false) -> accepted[A]
-
-3) КВОРУМ A:  committee_quorum + all_quorum на один и тот же `h`
-
-4) СЛЭШ (если есть эквивокация):
-             применить слэш (сжечь стейк) -> свёртка -> корень B
-             все подписывают ValidateBlockRSP(slash=true) -> slash[B]
-
-5) КВОРУМ B:  all_quorum
-
-6) ФИНАЛ:    лидер ставит is_finished и добавляет финальный субблок (пустой оффер, null-переход)
-             все подписывают ValidateBlockRSP: blockInfo(prev_root == new_root == A|B)
-             кворум -> finalize_round -> prev_block (серт = серт финального субблока)
-```
-
-Если `slash` пуст (эквивокации не было) — финализируется `A` из `accepted`.
-Финальный серт — это и есть серт блока: он хранит `prev_root == new_root` и
-становится якорем (`hb->prev_root_hash_1`) следующего раунда.
-
-## `subblock_process` — логика консенсуса
-
-Подписи проверяются **до** входа (`verify_subblock_sigs(..., check_only=true)`
-у вызывающего). Внутри — только консенсус: смешивать с верификацией нельзя.
-
-Алгоритм:
-
-1. **Я и подпись.** Если я в комитете и ещё не подписывал этот субблок — забираю
-   оффер (`async_dl({offer_hash})`) и исполняю (`process_offer`); выход.
-2. **Победитель.** По `accepted` считаю максимальный стейк комитета
-   (`prevStake` только для `isMemberCommitte`). Хеш с максимумом — `winner`.
-3. **Эквивокация.** Если кворума комитета нет — считаю, сколько раз подписант
-   встретился по **разным** хешам одной мапы (`cnt[n] > 1`). Такие ноды
-   складываются в `MsgData::Slash` под ключом `blake2b_hash(offer_hash+"slash")`.
-4. **Применение.** Если я не подписывал `winner` — тяну его `att_data_hash` и
-   применяю диффы (`apply_diffs`); выход.
-5. **Финал.** Финальный субблок (пустой `offer_hash`) — null-переход: подписываю текущий
-   корень (`prev_root == new_root`), а по кворуму вызываю `finalize_round`.
-
-## Почему последовательная цепочка, а не машина состояний
-
-Состояние раунда не хранится флагами: оно выводится из самих протокольных
-объектов — мап `accepted`/`slash` и финального субблока (пустой оффер). Позиция
-в цепочке = «докуда дошли по индексам субблоков».
-
-Причина: флаг — это **второе представление** состояния, которое надо держать в
-согласии с данными. Любой рассинхрон даёт тихий баг («ждём голоса», хотя голос
-уже есть). Здесь дублировать нечего — значит и рассогласоваться нечему.
-
-Цена решения — одно жёсткое требование: **каждый шаг идемпотентен**, потому что
-защитных флагов нет.
-
-| шаг | почему повтор безопасен |
-|---|---|
-| `apply_diffs` | те же листья → тот же результат (`replaceLeaf` идемпотентен) |
-| `apply_slash` | защищён маркером `offer+"slash_applied"` (`MsgData::Integer`) |
-| `subblock_process` | только читает мапы и копит аттачи, ничего не мутирует |
-| `finalize_round` | реплей + свёртка + сверка корня; повтор даёт тот же корень |
-
-Единственный «дорогой» побочный эффект: нода, вошедшая в середину цепочки,
-проходит все предыдущие субблоки по порядку (цикл в `BlockStatusREQ`) — O(n) на
-статус, зато без «догоняющих» состояний.
-
-## Путь уже законченного субблока
-
-Если по субблоку собраны оба кворума и мы в нём подписали, `subblock_process` не
-делает почти ничего:
-
-1. считает `signed_by_me` (проход по `accepted`);
-2. считает стейки → `winner_commitee`/`winner_all`, `quorum_committe`/`quorum_all`;
-3. сверяет `winner_commitee == winner_all` (иначе исключение);
-4. `last_cert = accepted[winner_all]`, его `att_data` → в `atts`;
-5. если есть слэш и `quorum_slash` — `last_cert = slash[winner_slash]`, его аттач → в `atts`;
-6. accept/slash возвращают `SUB_NEXT`; финальный субблок — `SUB_FINAL`.
-
-Ни мутаций состояния, ни свёртки, ни сообщений, ни записи в БД на этом пути нет:
-только чтение мап и до трёх обращений к кешу. Это и есть «законченный субблок —
-только консенсус и сбор аттачей».
-
-**Проверка подписей на этом пути выполняется ДО входа** (`verify_subblock_sigs`),
-не внутри: иначе пришлось бы каждый раз перепроверять все агрегаты заново.
-
-## Финализация раунда
-
-Триггер — `BlockStatusREQ::is_finished` + финальный субблок (пустой оффер), который лидер добавляет при закрытии
-раунда. Его серт — null-переход (`prev_root == new_root`).
-Кворумы к этому моменту уже проверены в `subblock_process`, поэтому
-`finalize_round` ничего не верифицирует.
-
-```cpp
-finalize_round(round, route, atts /* все аттачи блока по порядку */)
-```
-
-1. **Серт и ожидаемый корень — из последнего субблока**: если в нём есть `slash`,
-   берём вариант из мапы `slash`, иначе из `accepted`. Победитель — по максимуму
-   `prevStake` среди подписантов.
-2. **Временная мапа листьев**:
-   `for (att : atts) for (z : att->diffs) leaves[z.first] = z.second;` —
-   поздние стадии перезаписывают ранние.
-3. **Реплей** `cells::replaceLeaf(...)` по каждому листу: он вызывает `markDirty`
-   **всегда**, поэтому путь помечается грязным даже при том же значении.
-4. **Одна свёртка** `proceed_merkle(root, fin)` → `db_to_save_Z.add(fin)`.
-   В `fin` попадают листья, пересчитанные внутренние узлы и корень — то, что
-   уходит в `write_granules_batch`.
-5. **Сверка**: `rh != last_info->new_root_hash1` → исключение (нужен sync).
-   Это локальная проверка «состояние выводимо из листьев», а не консенсус:
-   блок уже принят.
-6. `BlockAccepted2REQ` (серт = последний вариант) → `commitFinalBlock`.
-
-Почему именно так:
-
-- Контейнеров `dumps[round][subblock][stage]` больше нет — источник истины это
-  сами аттачи; исчезает класс багов «забыли смержить стадию».
-- Свёртку **нельзя** отложить «на потом»: `calc_tree_hash` начинается с
-  `if(!is_dirty) return;`, поэтому дамп каждой свёртки обязан попасть в тот
-  батч, который уйдёт в БД. Финализация решает это реплеем: заново метит пути
-  грязными и делает одну свёртку на блок.
-
-## Финиш раунда и пустой блок
-
-Финальный субблок добавляет **лидер**, когда продолжать цепочку субблоков нет
-смысла. Это null-переход: `prev_root == new_root`, без tx и без изменения
-состояния. Он подписывается всеми валидаторами — это и есть доказательство
-перехода к новому блоку.
-
-**Правило закрытия (решение лидера, флаг `BlockStatusREQ::is_finished`):**
-
-- Если субблоки уже были и новых tx нет (`tx_size == 0`) — закрываем блок.
-- Если tx есть — продолжаем (новый accept-субблок).
-- Если с начала слота прошло 2.5 с — закрываем в любом случае.
-
-Если tx не было вообще — через 2.5 с лидер добавляет только финальный субблок:
-пустой блок с `prev_root == new_root == база раунда`.
-
-Финальный субблок не требует оффера: валидатор подписывает своё текущее
-состояние напрямую (`BlockInfo` с пустыми `offer_hash`/`att_data_hash` и
-`prev_root == new_root`).
-
-## Инварианты
-
-1. Два `proceed_merkle` подряд **без мутаций** несовместимы: первый сбрасывает
-   `is_dirty`/обновляет `children_hashes`, второй становится no-op. Поэтому дамп
-   свёртки обязан попасть в тот батч, который уйдёт в БД; финализация решает это
-   реплеем листьев (`replaceLeaf` метит грязным всегда).
-2. Диффы — **конечные листья**; промежуточные узлы рождает свёртка.
-3. Финализация **пересчитывает** состояние: реплей листьев всех аттачей →
-   одна свёртка → сверка корня с кворумным `BlockInfo`. Это не консенсус,
-   а локальная проверка «состояние выводимо из листьев».
-4. Эквивокация фиксируется только при подписи на **другой** хеш в той же мапе
-   (дубль того же хеша — игнор).
-5. Поздний голос **не теряется**: он вставляется в `accepted` даже если субблок
-   уже исполнен / кворум набран. Но в кворум засчитывается **только за победивший
-   хеш** — остальное хранится для целостности картины, но не влияет на исход.
-   Эквивокация (вторая подпись на другой хеш в той же мапе) фиксируется
-   счётчиком подписанта.
-6. Ключ `accepted`/`slash` = `hash(BlockInfo)`; `node_validators` — сет.
-7. Кворум считает только `prevStakes`; текущее состояние на кворум не влияет.
-8. Лидер не может подделать кворум: агрегат BLS проверяется по ключам из состояния.
-9. Статус из старого раунда отбрасывается (`e->id != mf->round`).
-10. **Финал — законное решение лидера.** Он добавляет финальный субблок
-    (флаг `is_finished` + финальный субблок) при закрытии цепочки; по нему нода финализирует раунд и
-    переходит к следующему блоку.
-12. Аттач содержит **только листья**; внутренние узлы — продукт свёртки.
-13. Аттачи применяются в порядке `(subblock, stage)`; иных связей между ними нет.
-14. Логическая ошибка (нет данных/ключа/раунда/варианта) → `CommonError`, а не
-    тихий `return`. Штатные ожидания (идёт sync, финального субблока ещё нет) —
-    лог + выход.
-11. Лидер складывает **подписи** в `agg_sig` (`AggregateSignature::add`);
-    PK для проверки агрегируют сами верификаторы из состояния
-    (`fast_aggregate_verify` суммирует `pks`, порядок не важен — сложение точек
-    коммутативно). Кворум считают ноды; финал — решение лидера о закрытии цепочки.
-
-## Границы ответственности: safety и liveness
-
-Safety **не зависит** от детекта форка лидера. Она держится на кворумах и их
-пересечении: чтобы финализировать две разные истории для одного
-`(base_root, round, subblock)`, нужно два кворума >67% стейка. Их пересечение
->34% — то есть более трети стейка подписало **оба** `BlockInfo`, а это
-доказуемая двойная подпись. Следствия:
-
-- лидер один форк «пропихнуть» не может: он не подписывает за валидаторов;
-- если форк всё же собрался, значит >1/3 стейка нарушило правило — выход за
-  модель (33% византийских), и там наказание уже вторично;
-- сокрытие двойной подписи лидером откладывает наказание, но не отменяет
-  пересечение — оно свойство подписей, а не публикации.
-
-Отсюда роли:
-
-| кто | чем управляет | чем защищается |
+| Cert | Signs | Proves |
 |---|---|---|
-| лидер | составом голосов, порядком, рассылкой | живость, цензура, сокрытие |
-| валидатор | подписью `BlockInfo` | **safety** — единственное, что связывает состояние |
-| кворум 67%+67% | пересечением (>34%) | доказуемость нарушения |
+| `BlockStartCERT` | `hb_hash` | epoch E starts on root R |
+| `PushOfferCERT` | `offer_hash` | the offer is canonical (once, no upgrades) |
+| `ValidateBlockCERT` | `blockInfo` | the block was accepted by a quorum, root = `new_root_hash1` |
 
-**Единственный обязательный инвариант:** валидатор не подписывает два разных
-`BlockInfo` для одного `(base_root, round, subblock)`.
+`ValidateBlockCERT` is self-contained: it embeds `BlockInfo` with `hb`, so epoch, base,
+result and signatures live in one object.
 
-Всё, что связано с детектом форка лидера, — это liveness и атрибуция. Поэтому
-такой детект держим дешёвым: увидели расхождение — запросили улику, нашли две
-подписанные версии — пропустили раунд и залогировали; слэш лидера — отложен и на
-корректность не влияет.
+## 6. Quorums
 
-## Слэши
+- **`quorum_committe`** — 67% of committee stake.
+- **`quorum_all`** — 67% of **all** nodes stake. This is the finality threshold.
 
-Слэш — доказанное нарушение, за которое сжигается стейк нарушителя.
-Доказательство всегда **детерминировано**: любая нода считает его одинаково
-из данных статуса, поэтому «подставить» корректную ноду нельзя.
-Позиция жёсткая намеренно: кривые блокстатусы начнут подставлять сразу,
-и наказание должно быть мгновенным.
+Stakes are taken from the verifying node state. Because signatures are real and honest
+nodes sign only one block per height, any two passing quorums must intersect — two
+different final blocks at the same height are impossible.
 
-### Эквивокация ноды (двойная подпись)
+## 7. Determinism — the core rules
 
-Нода подписала **два разных** `hash(BlockInfo)` в одном субблоке.
+Execution must be a pure function of `(state at prev_root, offer, hb)`.
 
-- Доказательство: подписант встречается в **двух разных** хешах одной мапы
-  (`cnt[n] > 1` по `accepted`); подписи проверяются по ключам из состояния.
-- Условие: обе подписи — под одним и тем же `round`/`subblock`.
-- Ловится только **до** кворума: после кворума фильтр пускает лишь победивший хеш.
-- `accepted` и `slash` — разные мапы, поэтому подпись и `A`, и `B` (post-slash)
-  эквивокацией **не** считается.
+1. **`db_to_save_Z` is cleared** before execution; otherwise diffs depend on node history.
+2. **Base check**: fold the tree and compare with `prev_root`. On mismatch, reload the
+   root granule `""` (its hash is verified against `prev_root`). If that still fails —
+   **do not execute**, go to sync.
+3. **Nothing local leaks into execution**: `prev_block->node_validators` is not used.
+   Rewards and activity are derived from the deterministic committee / the offer cert.
+4. **One execution per `(prev_root, round)`**: `processed` flag; a repeated
+   `PushOfferCERT` never re-executes the block.
+5. **Every validator broadcasts the attachment** (per-node dedup by hash) — losing one
+   message must not block the others.
+6. **A missing attachment is not an error**: skip and wait, data will arrive from other
+   validators.
 
-### Лидер за `corrupt` (кривой блокстатус)
+## 8. Rewards
 
-`corrupt` — статус, не проходящий проверку подписей: агрегат не сходится с
-подписантами, подписант не из своей группы, ключ ≠ `hash(BlockInfo)`,
-`hb`/`offer_hash` не совпадают, дубль подписи.
+Source is the **offer certificate**, not the committee at large:
 
-- **Вина лидера.** Лидер — единственный, кто собирает статус; он обязан
-  проверять каждую подпись до включения в агрегат.
-- **Не грифинг.** Корректный лидер проверяет `sig.verify(pk, hash(blockInfo))`
-  и отбрасывает плохой голос — `corrupt` у него невозможен. Злоумышленник не
-  может «подставить» корректного лидера плохой подписью.
+```
+pay = { signers of PushOfferCERT } ∩ committee
+shares — pro-rata by stake from state
+```
 
-**Доказательство (улика):** `{signer, sig, payload}` — подпись лидера Ed25519 над
-`blake2b_hash(payload)` (payload = сериализованный `BlockStatusREQ`). Конверт
-`NodeMsgREQ` уже несёт эти три поля, отдельное поле в статусе не нужно.
-Проверка локальна и не требует доверия к тому, кто принёс улику.
+The cert is pinned by `BlockInfo.offer_cert_hash`, so the set is identical on every node.
+If `pay` is empty — fall back to the committee with a log line.
 
-**Кто и как заявляет:** нода, увидевшая расхождение, **сама бродкастит улику**
-(без посредников и без «инстанции»). Улика у всех свидетелей идентична, поэтому
-дедуп по `blake2b_hash(payload)`: повторный приход отбрасывается за O(1).
-Куча бродкастов не страшна — рассылка идёт по дереву, цена N×log(n), объект
-маленький, инцидент редкий.
+## 9. Vote admission (protocol-level ACL)
 
-**Когда исполняется:** в пределах **того же блока** — `prev_root` не меняется,
-значит `prevStakes`/`bls_pks`/комитет те же, и улика проверяется той же метой
-(срок годности тут не проблема). Раунды ротируются, поэтому раунд `r+1` ведёт
-уже другая нода — она и включает `slash_leader`-tx в свой субблок. Цена: раунд с
-битым лидером теряется (валидного предложения нет) — потеря слота по живости.
+The broadcast tree includes **all** nodes, including new and small ones: they must keep
+receiving messages and stay in the loop.
 
-**Действие:** слэш лидера (burn стейка); из меты следующего блока он уже вне
-комитета, отдельного «банлиста» не требуется.
+The filter lives in exactly one place, `add_accepted`:
 
-**РЕШЕНО НЕ ДЕЛАТЬ.** Слэш лидера (как за `corrupt`, так и за форк статуса)
-не реализуем — это лишнее усложнение. Обоснование в разделе «Границы
-ответственности: safety и liveness»: лидер не влияет на safety, значит
-наказание — это только репутация и живость, а цена — новый тип tx, формат
-улики, хранение статусов и договорённости о том, кто и когда исполняет.
+```
+if signer stake (from state) < minstake → the signature is NOT included in the cert
+```
 
-Что оставляем от всей темы — **наблюдение**:
+Hence an unknown node has stake 0 and never enters a cert; spam registrations buy neither
+weight nor a slot in a cert. Real stake is required to matter.
 
-- `bt.statuses` — принятые статусы лидера текущего блока (`hash(payload)` →
-  конверт `NodeMsgREQ`, в нём подпись лидера над `msg_payload`);
-- `bt.subblock_heads` — `(round, subblock)` → `(offer_hash, att_data_hash)`,
-  чтобы ловить расхождение по неизменной части субблока;
-- при расхождении — лог `@#461` с хешем payload (улика уже собрана, но действий
-  за ней нет).
+## 10. Catch-up
 
-Рассматривали и отклонили как ненужное:
+`ValidateBlockCERT` is sufficient: it embeds `BlockInfo` with `hb`.
 
-- `slash_leader` как tx (`meth=slash_leader`);
-- цепочку `seq` + `prev_hash` в `BlockStatusREQ` (приём с окном, дедуп по
-  `(seq, hash)`);
-- `leader_sig` на идентичность субблока;
-- «второй лидер»/банлист: раунд просто теряется, ротация сама даёт следующего.
+1. Obtain the cert (from a peer or from a broadcast).
+2. Verify it against the **own** state: signatures of all signers plus quorum over known
+   stakes (`verify_block_cert`).
+3. If the epoch is higher — fetch the state (granules) for `new_root_hash1`.
+4. Fold the copied state and compare with `new_root_hash1` from the cert.
+5. Match — step accepted; mismatch — another peer or a full sync.
 
-### Что делает слэш
+Limitation: if the cert contains a signer unknown to the node old state, the aggregate
+cannot be verified. Options: a node registry with its root committed in the signed block,
+or the rule "unknown = weight 0".
 
-Механизм применяется к слэшу **ноды** (эквивокация внутри одного субблока);
-слэш лидера решили не делать.
+`GetPrevBlockREQ/RSP` already exists, but **nothing initiates the request** yet, so
+catch-up does not start automatically.
 
-- `burn_all_stake` — стейк сжигается полностью (уменьшаются и `total_stake`,
-  и `total_supply`).
-- `staked_in` у адресов-стейкеров очищается.
-- **Нода НЕ удаляется** — обнуляется только стейк. Удаление (`deleteGranule` +
-  чистка активити) — отдельный механизм GC по TTL (см. `docs/grain/gc.md`),
-  к слэшу не относится.
-- `staked_in` у адресов-стейкеров очищается, активность адреса обновляется.
-- В мете текущего раунда нода остаётся (`prevStakes` — детерминированная база,
-  `bls_pks` посчитаны до слэша); в кворуме раунда скипается через `slashed`,
-  в мету следующего раунда попадает уже с нулевым стейком.
-- Состояние пересчитывается **один раз** после слэша → корень B; этот корень
-  и подписывается голосом `ValidateBlockRSP(slash=true)`.
+## 11. Slashing (planned)
 
-### Чего слэшем не закрыть
+Evidence — two different signatures by the same node at the same height:
 
-- **Цензура** (утаивание/фильтрация голосов лидером) — недоказуема: всегда
-  «не дошло». Слэшем не закрывается и не надо пытаться. Это **liveness**, не
-  safety. Митигация — ротация лидера по раундам: цензурящий лидер уходит
-  следующим раундом, а голоса попадают в следующий блок.
-- Решение лидера о закрытии цепочки (финальный субблок) — законно, ноды по нему
-  флушат состояние и идут дальше.
+- two different `BlockInfo` (block equivocation),
+- two different `hb` (round equivocation),
+- two different `offer_hash` (offer equivocation).
 
-## Роли
+Punishment — an operation in the next block based on the previous block evidence.
+Not implemented yet: safety relies on the 2/3 threshold and on honest nodes never signing
+two blocks at the same height.
 
-| Кто | Что делает |
-|---|---|
-| Лидер | **прокси**: собирает tx (`GetTxREQ`/`GetTxRSP`), публикует офферы, складывает подписи в `agg_sig`, рассылает статус. Добавляет финальный субблок — решение закрыть цепочку субблоков; какой результат верен, не решает |
-| Комитет | исполняет офферы, подписывает `BlockInfo` |
-| Не-комитет | применяет диффы, подписывает `BlockInfo` |
-| Все | проверяют кворумы, применяют слэш, финализируют |
+## 12. Storage
 
-## Маршрутизация
+- State — the merkle tree (granules).
+- Certs and `BlockInfo` — **side data**, never inside the tree: otherwise execution would
+  depend on them again and roots would diverge.
+- Keyed by object hash; plus an `epoch → {blockstart, offer, blockinfo}` index.
+- Retention — at least the slashing window.
 
-| Что | Кому |
-|---|---|
-| `TxContainer` (оффер) | только комитету |
-| `att_data` | всем (комитет перекеширует) |
-| `BlockStatusREQ` | всем |
+## 13. Known limitations
 
-## Транспорт tх
-
-Никаких таймаутов на «ожидание tx» нет. Всё — поток: tx приходит, кладётся
-в кеш (ключ `hash(offer)`, результат — `hash(offer+"result")`), и исполняется,
-если данные в кеше есть. Нет в кеше — догружается через `async_dl` у подписантов.
-Субблок финализируется по закрытию окна раунда, а не по таймауту одного tx.
-
-## Обработка ошибок
-
-- **Логическая ошибка → `CommonError`**, а не тихий `return`: нет
-  `block_status`/`hb`, нет раунда/субблока, нет валидного варианта, не сошёлся
-  корень на финализации.
-- `handleEvent` ловит `std::exception` и пишет `e.what()` **плюс** код события
-  в формате `get_symbol_name.cpp`: `@ev 0x%08x <имя>`. Для незарегистрированных
-  событий имя = `unknown`, но код виден.
-- **`REF_getter::operator->` в дебаге бросает на null.** Поэтому в картах, где
-  ключ обязан быть, используется `[]` + `->`, а не `find` + проверки: код короче,
-  отсутствие — детерминированная ошибка. Сегфолт в релизе считается нормой:
-  падение с коркой + gdb даёт стек.
-- `XTRY`/`XPASS` (`MUTEX_INSPECTOR_DEBUG`) включаются **только при поиске бага**;
-  именно они разматывают стек в лог.
-
-## Персист кеша консенсуса (отложено)
-
-Чтобы нода могла пережить рестарт **посреди блока**, payload'ы из `data_cache`
-(оффер с телами tx, `attachment_data`, результаты голосов) дублируются в RocksDB
-под отдельным префиксом.
-
-Правила:
-
-- **Память авторитетна, БД — журнал для рестарта.** Синхронизации между ними нет:
-  удаления из кеша (TTL/таймер) в БД не транслируются.
-- **Чистим по префиксу после успешного блока** (`DeleteRange`), целиком. TTL не
-  нужен: если блок закоммитился, эти данные больше не понадобятся.
-- На старте всё из области грузится в память. Устаревшие записи безвредны: хеш
-  оффера включает `heart_beat` раунда, поэтому оффер прошлого раунда не
-  «схлопнется» с текущим (плюс проверки `prev_root_hash_1` и `equals(hb)`).
-- Запись — батчем на событие (как `write_granules_batch`), а не по ключу в
-  `data_cache_add`: у больших `att_data` иначе заметный write amplification.
-- Если блок так и не закоммитился (партиция/застревание), область просто остаётся
-  до следующего успешного блока — отдельного механизма не делаем.
-
-Ключи не входят ни в хеши, ни в состояние — это локальная операционная область.
-
-## Открытые вопросы
-
-- Злоумышленник может выстрелить второй подписью **после** кворума и не быть
-  слэшнутым (эквивокация ловится только до кворума).
-- `outOfQuorum` — обсуждали, в итоге не нужен: поздний голос вставляется
-  в `accepted`, но кворум засчитывает только победивший хеш.
-- **Кворум слэша не реализован**: `verify_subblock_sigs` считает только
-  `committee_quorum`/`all_quorum` по `accepted`; условия «67% всей сети по
-  `slash`-хешу, слэшнутых не считаем» в коде пока нет.
-- **`finalize_round`**: живой путь — из `BlockStatusREQ` при приходе финального
-  субблока с кворумом.
-- **Раунд без субблоков**: закрывается финальным субблоком (`prev_root == new_root`,
-  пустой блок) — это и есть решение для пустого раунда.
-- **Аттач в `commitFinalBlock`** — сейчас аттач последней стадии (при слэше это
-  аттач слэша с пустыми `tx_hashes`). Для стримера/чистки пула, похоже, нужен
-  аттач исполнения или весь вектор.
-- **Эмиты ранних аттачей** не покрыты финальным корнем (корень покрывает диффы
-  транзитивно) — только подписью своей стадии. Если клиент может получить аттачи
-  от постороннего, надо либо подписывать вектор, либо раздавать из своего кеша.
-- **`node_diff_validators`/`agg_diff_sig`** в `BlockAccepted2REQ` заполняются тем
-  же сертом, что `blockAcceptedREQ` (в схеме одна мапа). Если `verify_block_all`
-  ждёт отдельный дифф-серт — надо разделять.
-
-## Последовательность субблоков
-
-Субблоки исполняются **строго последовательно**: нельзя начать следующий, пока
-предыдущий не зафиксирован. Состояние меняется последовательно, на основе
-предыдущего. Поэтому «параллельные комитеты по субблокам» не годятся — они
-ломают это требование (два субблока трогали бы одно дерево конкурентно).
-
-Параллелизм возможен только **внутри** одного субблока (независимые tx), но не
-между субблоками. Комитет и лидер — функция от `(round)`; субблок в мету не тащим.
-
-## Производительность
-
-Движок быстрый: HTTP-тест (js, в `mt`) на Ubuntu/M4 даёт порядка **380k RPS** —
-это уже с учётом парсинга HTTP и TCP-оверхеда. Значит на простых методах
-контрактов TPS упирается не в исполнение, а в агрегацию подписей и свёртку
-состояния (и в последовательность субблоков).
+- Catch-up is not automated (no request initiator yet).
+- Slashing is not implemented.
+- The round is derived from the local clock: with large clock skew nodes may disagree on
+  who the leader is.
+- The node registry root (`nodes_root`) is not in the block — hence the catch-up
+  limitation with unknown signers.

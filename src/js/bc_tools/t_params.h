@@ -1,7 +1,7 @@
 
 #pragma once
 #include "md/md_attachment_data.h"
-#include "md/md_ValidateBlockREQ.h"
+#include "md/md_PushOffer.h"
 #include "IDatabase.h"
 #include "blockMeta.h"
 #include "ADDRESS_id.h"
@@ -14,11 +14,14 @@ struct b_params
 {
     b_params(): att_data(new MsgData::attachment_data()) {}
     // IDatabase* db;
-    REF_getter<MsgData::BlockStatusREQ> blockStatusREQ;
-    // REF_getter<MsgData::ValidateBlockREQ> validateBlockREQ;
-    REF_getter<MsgData::attachment_data> att_data;
+    // REF_getter<MsgData::BlockStatusREQ> blockStatusREQ;
+    REF_getter<MsgData::PushOfferREQ> pushOfferREQ = nullptr;
+    REF_getter<MsgData::HeartBeatREQ> hb = nullptr;
+    REF_getter<MsgData::attachment_data> att_data = nullptr;
+    // Серт оффера, зафиксированный в BlockInfo (источник наград)
+    REF_getter<MsgData::PushOfferCERT> offer_cert = nullptr;
     i128 node_rewards;
-    REF_getter<BlockMetaFull> meta;
+    REF_getter<BlockMetaFull> meta = nullptr;
     FeesSnapshot fees;
 
     // эмиты — единый бинарный формат (см. emit_pack.h), без JSON-строк

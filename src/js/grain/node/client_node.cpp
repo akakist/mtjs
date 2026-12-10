@@ -82,13 +82,14 @@ static void dump_mem(const char* label, JSIRuntime* rt) {
 void Node::Service::pass_NodeMsgRSP(const MsgData::Base *e, const route_t &r)
 {
     MUTEX_INSPECTOR;
+    DBG(logNode("pass_NodeMsgRSP %s",msgName(e->type)));
     auto buffer = e->getBuffer();
     auto signature = sign_ed(my_sk_ed, blake2b_hash(buffer).container);
     // Пустой маршрут = мы и есть конечный получатель (лидер сам себе):
     // poppedFrontRoute на пустом route_t кидает — не трогаем его.
-    route_t rt=r;
-    if(rt.size()) rt.pop_back();
-    passEvent(new bcEvent::NodeMsgRSP(this_node_name, signature, buffer, rt));
+    // route_t rt=r;
+    // if(rt.size()) rt.pop_back();
+    passEvent(new bcEvent::NodeMsgRSP(this_node_name, signature, buffer, r));
 }
 void Node::Service::mark_activity(const std::set<NODE_id>& alive_set, Rollback* roll, TIME_mks block_timestamp)
 {
@@ -108,13 +109,4 @@ void Node::Service::mark_activity(const std::set<NODE_id>& alive_set, Rollback* 
 }
 
 int get_global_refcount();
-
-
-bool Node::Service::ValidateBlockREQ(const MsgData::ValidateBlockREQ *r, const NODE_id &src_node, const route_t &route)
-{
-    MUTEX_INSPECTOR;
-
-    data_cache_add(r->getHash(),r);
-    return true;
-}
 

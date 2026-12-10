@@ -23,24 +23,35 @@ namespace MsgData
         const THASH_id & _offer_hash,
         const THASH_id & _prev_root,
         const REF_getter<HeartBeatREQ> &_heart_beat,
-        int _round
+        const THASH_id & _offer_cert_hash
         ):Base(msgid::BlockInfo),
         new_root_hash1(_new_root_hash),
         att_data_hash(_att_hash),
         offer_hash(_offer_hash),
         prev_root(_prev_root),
         heart_beat(_heart_beat),
-        round(_round)
+        offer_cert_hash(_offer_cert_hash)
         {
         }
         THASH_id new_root_hash1;
         THASH_id att_data_hash;
         THASH_id offer_hash;   // хеш оффера лидера (hb+ts+тела tx)
-        THASH_id prev_root;    // корень, на котором построен этот субблок (для sb_0 — база раунда)
+        THASH_id prev_root;    // база блока
+        THASH_id offer_cert_hash; // хеш PushOfferCERT: фиксирует, КТО подписал оффер (для наград/слэша)
         REF_getter<HeartBeatREQ> heart_beat;
-        int round;
 
-
+        std::string dump()
+        {
+            std::string s;
+            s+=" new_root_hash1:" +new_root_hash1.str()
+            +" att_data_hash:" +att_data_hash.str()
+            +" offer_hash:" +offer_hash.str()
+            +" prev_root:" +prev_root.str()
+            +" heart_beat:" +heart_beat->getHash().str()
+            +" offer_cert_hash:" +offer_cert_hash.str();
+            return s;
+            
+        }
 
         void update(Blake2bHasher& h) const
         {
@@ -49,9 +60,9 @@ namespace MsgData
             h.update(att_data_hash.container);
             h.update(offer_hash.container);
             h.update(prev_root.container);
+            h.update(offer_cert_hash.container);
            
             heart_beat->update(h);
-            h.update(std::to_string(round));
         }
 
         void pack(outBuffer& b) const final
@@ -62,8 +73,8 @@ namespace MsgData
             b<<att_data_hash;
             b<<offer_hash;
             b<<prev_root;
+            b<<offer_cert_hash;
             b<<heart_beat;
-            b<<round;
         }
         void unpack(inBuffer& b) final
         {
@@ -73,8 +84,8 @@ namespace MsgData
             b>>att_data_hash;
             b>>offer_hash;
             b>>prev_root;
+            b>>offer_cert_hash;
             b>>heart_beat;
-            b>>round;
         }
 
     };

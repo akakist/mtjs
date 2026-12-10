@@ -5,13 +5,13 @@
 #include "THASH_id.h"
 
 namespace MsgData {
-    struct BlockAcceptedREQ;
+    struct ValidateBlockCERT;
     struct attachment_data;
 }
 
 void register_block_class(JSContext* ctx);
 
 JSValue js_block_new(JSContext* ctx,
-                     const REF_getter<MsgData::BlockAcceptedREQ>& ba2,
+                     const REF_getter<MsgData::ValidateBlockCERT>& ba2,
                      const REF_getter<MsgData::attachment_data>& att,
                      bool finalized);

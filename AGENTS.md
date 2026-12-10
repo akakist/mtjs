@@ -60,11 +60,12 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
 2. **Живость** (`8c45a47`): `last_update` (TIME_mks) по подписанному alive-сету (пинг BLS).
    - PingRSP подписан BLS; полей `agg_alive_sig`/`alive_validators` в коде пока НЕТ
      (в `BlockAcceptedREQ` их нет) — пинг-серт в блоке ещё не реализован.
-   - `mark_activity` (execute_block): alive-сет = `prev_block->node_validators`;
+   - `mark_activity` (execute_block): alive-сет = `b.meta->committe_members` (детерминированный
+     комитет из состояния, а НЕ `prev_block->node_validators` — иначе корни разъезжаются);
      для него → `activity._update_time` (GC) + `node.last_update` (кэш).
    - vne = `enabled && node_active`; `node_active`: `last_update==0` → true (sentinel «ещё не пинговал»),
      иначе `block_ts - last_update <= 60с`.
-   - Лидер: `current_leader()` = `committee[slot % size]`; блок доделывается с замороженным `cli.node_leader`.
+   - Лидер: `BlockMetaFull::leader()` = `committee_vne[round % n]`; в норме round=0 (лидер стабилен), ротация включается только при простое.
 3. **Хранение** (`cdbe710`): контракт НЕ удаляет гранулы (deleteGranule убран).
    - Правило: «выставил TTL, нет активности → удалилось само».
    - Внутреннее удаление (GC по TTL, компакция, apply-diff) остаётся.
@@ -86,8 +87,28 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
 - rpcService-сокеты (stale Session) — исторически отложено.
 - `chk-state1`: `tx_count` состояния не растёт (ячейка состояния читается детачнутой).
 
+## Текущий консенсус (ветка `new_consensus`)
+
+Полное описание — в `CONSENSUS.md`. Ключевые инварианты:
+
+- **Исполнение — чистая функция** от (состояние на `prev_root`, оффер, `hb`):
+  `db_to_save_Z` чистится перед исполнением, дерево сверяется свёрткой с `prev_root`
+  (при расхождении — перезагрузка корневой гранулы, иначе sync).
+- **Одно исполнение на `(prev_root, round)`** — флаг `processed`; повторный
+  `PushOfferCERT` не переисполняет блок.
+- **Награды** — подписантам `PushOfferCERT` ∩ комитет; серт зафиксирован в
+  `BlockInfo.offer_cert_hash`, поэтому набор детерминирован.
+- **Приём голосов**: в серт попадают только подписанты со стейком >= `minstake`
+  (`add_accepted`); дерево бродкаста при этом включает ВСЕ ноды.
+- **Аттач** рассылают все валидаторы, дедуп per-node по хешу; отсутствие аттача —
+  штатная ситуация (пропуск, не исключение).
+- **Финальность** — `quorum_all` > 67% стейка всех нод.
+- **Догон** — по `ValidateBlockCERT` (самодостаточен), проверка кворума по своему
+  состоянию; инициатор запроса пока не сделан.
+
 ## Важное
-- **`prev_block` — это `BlockAcceptedREQ`** (`BlockAccepted2REQ` удалён). Формат
+- **`prev_block` — это `ValidateBlockCERT`** (внутри `BlockInfo`). Из него берутся только
+  курсор (`prev_root_hash_Z()`) и эпоха; в исполнение он не попадает. (`BlockAccepted2REQ` удалён). Формат
   `...last_block...` в БД от этого изменился: состояние старых баз не читается,
   требуется сброс (`src/js/ts/dist/db*`, `storage/db*`).
 - Тестовые leveldb (`src/js/ts/dist/db*`, `src/js/ts/dist/storage/db*`) — в `.gitignore`, не коммитить.

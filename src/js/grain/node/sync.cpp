@@ -202,10 +202,10 @@ bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
         // ── prev_block ────────────────────────────────────────────────────────
         // Без него prev_root_hash_Z()/epoch_current()/current_leader() остаются
         // от старого блока: нода не узнаёт нового лидера и снова просит синк.
-        REF_getter<MsgData::BlockAcceptedREQ> new_pb=nullptr;
+        REF_getter<MsgData::ValidateBlockCERT> new_pb=nullptr;
         if(m->prev_block.size())
         {
-            new_pb=new MsgData::BlockAcceptedREQ;
+            new_pb=new MsgData::ValidateBlockCERT;
             inBuffer in(m->prev_block);
             new_pb->unpack2(in);
             if(!verify_block_all(new_pb))

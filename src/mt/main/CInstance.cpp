@@ -72,7 +72,7 @@ void CInstance::passEvent(const REF_getter<Event::Base>&e)
 
         XTRY;
         if(!e.valid())
-            throw CommonError("if(!e.valid()) %s",_DMI().c_str());
+            throw CommonError("if(!e.valid()) @3466 %s",_DMI().c_str());
         // RemoteAddrRoute* rt=(RemoteAddrRoute* )r.get();
         forwardEvent(ServiceEnum::RPC,new rpcEvent::PassPacket(r.remoteAddrRoute.addr,e));
         XPASS;

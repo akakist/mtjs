@@ -13,7 +13,7 @@
 #include "bc_vote.h"
 #include "CONTRACT_id.h"
 #include "CONTRACT_DATA_id.h"
-#include "md/md_BlockAcceptedREQ.h"
+#include "md/md_ValidateBlockCERT.h"
 #include "md/md_ValidateBlockRSP.h"
 
 #include "bc_contract_balance.h"
@@ -31,8 +31,8 @@ struct IDatabase: public Refcountable
     IDatabase():Refcountable("Idatabse") {}
 };
 
-REF_getter<Cellable>  getRoot(IDatabase *db, const REF_getter<MsgData::BlockAcceptedREQ>& pb);
-REF_getter<MsgData::BlockAcceptedREQ> load_last_block(IDatabase *db);
+REF_getter<Cellable>  getRoot(IDatabase *db, const REF_getter<MsgData::ValidateBlockCERT>& pb);
+REF_getter<MsgData::ValidateBlockCERT> load_last_block(IDatabase *db);
 // REF_getter<MsgData::BlockInfo> load_signed_block(IDatabase *db);
 // void store_signed_block(IDatabase *db, const REF_getter<MsgData::BlockInfo> &bi);
 

@@ -37,399 +37,114 @@ bool subblock_take_stake(const REF_getter<BlockMetaFull>& mf, const NODE_id& n, 
 }
 
 
-void Node::Service::subblock_process(int round, const route_t& route,
-                               const REF_getter<BlockMetaFull>& mf,
-                               REF_getter<MsgData::attachment_data>& att,
-                            //    REF_getter<MsgData::BlockAcceptedREQ>& last_cert,
-                               const THASH_id& expected_prev,
-                                const REF_getter<MsgData::HeartBeatREQ>& hb, bool is_finished, REF_getter<MsgData::Round>& rnd)
+void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
 {
     MUTEX_INSPECTOR;
-
-    bool signed_by_me=false;
-    bool is_in_committe_me=mf->isMemberCommitte(this_node_name);
-    for(auto& ih: rnd->accepted)
-    {
-        if(ih.second->node_validators.count(this_node_name))
-            signed_by_me=true;
-    }
-
-    if(is_in_committe_me && !signed_by_me)
-    {
-        // Оффер обычно уже в кеше (бродкаст). Если нет — тянем и вернёмся сюда же.
-        auto key= "lock-process"+prev_root_hash_Z().container+"/"+std::to_string(round);
-        auto hkey=blake2b_hash(key);
-#ifdef ASYNC_DL        
-        async_dl(rnd->offer_hash, mf->leader_ip, [this,route,hkey,hb,rnd, round](bool){
-                    if(!data_cache_get(hkey).valid())
-                    {
-                        DBG(logNode("process_offer: оффер %s", rnd->offer_hash.str().c_str());)
-                        process_offer(rnd->offer_hash, rnd, route, round, hb);
-                        data_cache_add(hkey,new MsgData::Integer(1));
-                    }
-                });
-#else                
-                    if(!data_cache_get(hkey).valid())
-                    {
-                        DBG(logNode("process_offer: оффер %s", rnd->offer_hash.str().c_str());)
-                        process_offer(rnd->offer_hash, rnd, route, round, hb);
-                        data_cache_add(hkey,new MsgData::Integer(1));
-                    }
-                
-#endif                
-        return; 
-    }
-
-    i128 maxstake_committe=i128(0);
-    i128 maxstake_all=i128(0);
-    THASH_id winner_commitee;
-    THASH_id winner_all;
-    for(auto& s2:rnd->accepted)
-    {
-        i128 stake_committee=i128(0);
-        i128 stake_all=i128(0);
-        for(auto &z: s2.second->node_validators)
-        {
-            auto st=mf->getPrevStake(z);
-            if(mf->isMemberCommitte(z))
-                stake_committee+=st;
-            stake_all+=st;
-        }
-        if(stake_committee>maxstake_committe)
-        {
-            maxstake_committe=stake_committee;
-            winner_commitee=s2.first;
-        }
-        if(stake_all>maxstake_all)
-        {
-            maxstake_all=stake_all;
-            winner_all=s2.first;
-        }
-    }
-
-    bool quorum_committe=(maxstake_committe*100)/mf->full_stake_committe > QUORUM;
-    bool quorum_all=(maxstake_all*100)/mf->full_stake_all > QUORUM;
-
-    // Комитет и сеть должны сойтись на одном хеше.
-    if(quorum_all && winner_commitee!=winner_all)
-        throw CommonError("subblock_process: winner_commitee %s != winner_all %s (offer=%s round=%d)",
-                          winner_commitee.str().c_str(), winner_all.str().c_str(),
-                          rnd->offer_hash.str().c_str(), round);
-
-    // Серт ТОЛЬКО этого субблока (не наследуем от предыдущего).
-    REF_getter<MsgData::BlockAcceptedREQ> this_cert=nullptr;
-
-    if(quorum_all)
-    {
-        this_cert=rnd->accepted[winner_all];
-        if(!this_cert->blockInfo.valid())
-            throw CommonError("subblock_process: accepted cert without blockInfo @#452");
-        att=att_from_cache(this_cert->blockInfo->att_data_hash);
-        finalize_round(round,route,att,this_cert);
-        return;
-    }
-
-    if(quorum_committe)
-    {
-        auto &ba=rnd->accepted[winner_all];
-        if(!ba->node_validators.count(this_node_name))
-        {
-            if(!ba->blockInfo.valid())
-                throw CommonError("subblock_process: accepted cert without blockInfo @#460");
-            DBG(logNode("subblock_process: before apply_diffs: attdata '%s'",ba->blockInfo->att_data_hash.str().c_str());)
-            auto key= "lock-apply-diffs"+prev_root_hash_Z().container+"/"+std::to_string(round);
-            auto hkey=blake2b_hash(key);
-#ifdef ASYNC_DL            
-            async_dl({ba->blockInfo->att_data_hash}, mf->leader_ip, [this,route,round,hkey,ba,rnd](bool){
-                if(!data_cache_get(hkey,true).valid())
-                {
-                    DBG(logNode("subblock_process: apply_diffs");)
-                    apply_diffs(ba->blockInfo->att_data_hash, route, round,  ba->blockInfo);
-                    data_cache_add(hkey,new MsgData::Integer(1),true);
-                }
-            });
-#else
-                if(!data_cache_get(hkey,true).valid())
-                {
-                    DBG(logNode("subblock_process: apply_diffs");)
-                    apply_diffs(ba->blockInfo->att_data_hash, route, round,  ba->blockInfo);
-                    data_cache_add(hkey,new MsgData::Integer(1),true);
-                }
-#endif            
-            return;
-        }
-    }
-    return;
-}
-
-bool Node::Service::verify_round_sigs(int round, const route_t& route, const REF_getter<MsgData::Round>& b,
-                               const REF_getter<BlockMetaFull>& mf)
-{
-    MUTEX_INSPECTOR;
-    (void)round; (void)route;
-    // Кэш проверенных субблоков этого блока. Ключ — хеш содержимого:
-    // пока субблок добирает голоса, хеш меняется -> перепроверяем.
-    auto& bt=l_blocks[prev_root_hash_Z()];
-    const THASH_id h=b->getHash();
-    // if(bt.verified_subblocks.count(h))
-    //     return true;
-
-    bool ok=true;
-    // else if(auto* sb=dynamic_cast<MsgData::SubblockAccepted*>(b.get()))
-    {
-        for(auto& ih: b->accepted)
-        {
-            auto acc=ih.second;
-            std::vector<blst_cpp::PublicKey> pks;
-            for(auto& n: acc->node_validators)
-            {
-                auto pk=mf->getBlsPk(n);
-                if(!pk) { ok=false; break; }
-                pks.push_back(*pk);
-            }
-            if(!ok) break;
-            if(pks.size() && !acc->agg_sig.verify(pks,ih.first.container))
-                { ok=false; break; }
-        }
-    }
-    return ok;
-}
-
-
-// ── единая шина статуса блока ──────────────────────────────────────────
-bool Node::Service::BlockStatusREQ(const MsgData::BlockStatusREQ *e, const NODE_id& src_node,
-                                   const route_t& route, const bcEvent::NodeMsgREQ* envelope)
-{
-    MUTEX_INSPECTOR;
-    // (void)src_node; (void)route;
-    // Всё выводим из сертов: высота/база не нужны отдельными полями.
-    THASH_id base_root = prev_root_hash_Z();
-    auto & bt=l_blocks[base_root];
-    int64_t epoch = epoch_current();
 
     auto mf=getMetaFull();
-
-    if(!e || !e->hb.valid())
-        return true;
-
-    // Мы позади: статус построен на более новом корне, чем наш prev_block.
-    // Догоняемся (prev-block -> sync) и НЕ обрабатываем этот статус —
-    // иначе чужой статус ляжет в l_blocks под ключом нашего старого корня.
-    if (!sync_in_progress && e->hb->prev_root_hash_1 != prev_root_hash_Z())
-    {
-        logNode("BlockStatusREQ: prev_root mismatch remote=%s local=%s, asking prev-block",
-                e->hb->prev_root_hash_1.str().c_str(), prev_root_hash_Z().str().c_str());
-        sendEvent(mf->leader_ip,ServiceEnum::Node, new bcEvent::GetPrevBlockREQ(e->hb->prev_root_hash_1,
-                                               ListenerBase::serviceId));
-        return true;
-    }
-
-    if(bt.block_status.valid() && !bt.block_status->hb->equals(e->hb))
-    {
-        logNode("if(bt.block_status.valid() && !bt.block_status->hb->equals(e->hb))");
-        return true;
-    }
-    // Содержимое освежаем на каждом статусе: лидер добавляет серты в
-    // rounds[round].subblocks по мере голосования (hb при этом тот же).
-    bt.block_status=e;
-
-    // Улика: подпись лидера над байтами статуса. Берём из конверта сразу,
-    // чтобы потом (при расхождении/форке) не искать payload заново.
-
-    /// освежаем block_status у себя
-    REF_getter<MsgData::GetTxRSP> r=new MsgData::GetTxRSP();
-    for(auto& z: transaction_pool)
-    {
-        if(!bt.sent_tx.count(z.first))
-        {
-            r->trs.push_back(z.second);
-            bt.sent_tx.insert(z.first);
-        }
-
-    }
-    if(r->trs.size())
-    {
-        pass_NodeMsgRSP(r.get(),route);
-    }
-    bool is_finished=bt.block_status->is_finished;
-
-    // ── субблоки текущего раунда: консенсус по цепочке ──────────────────
-    // Субблоки последовательны: как только один не готов — дальше не идём.
-    // Аттачи и серт копятся по ходу, финализация — здесь, а не в subblock_process.
-    auto round_it=bt.block_status->rounds.find(mf->round);
-    if(round_it==bt.block_status->rounds.end())
-        throw CommonError("if(round_it==bt.block_status->rounds.end())");
-    
-        auto& rnd=round_it->second;
-    {
-        REF_getter<MsgData::attachment_data> att;
-        REF_getter<MsgData::BlockAcceptedREQ> last_cert=nullptr;
-        // База раунда для sb_0; дальше — финальный корень предыдущего субблока.
-        THASH_id expected_prev=e->hb->prev_root_hash_1;
-        // for(auto& kv: round_it->second->subblocks)   // map по индексу субблока
-        {
-            // подписи проверяем ДО входа в subblock_process: там только консенсус
-            if(!verify_round_sigs(mf->round,route,round_it->second,mf))
-            {
-                // битый статус: виноват лидер (он обязан проверять подписи до
-                // включения в агрегат). Конверт даёт улику — подпись лидера над payload.
-                // auto* sbb=dynamic_cast<MsgData::SubblockBase*>(kv.second.get());
-                // const std::string oh=sbb? round_it->second->offer_hash.str() : std::string("?");
-                if(envelope)
-                    logNode("BlockStatusREQ: offer=%s: подписи не сходятся; "
-                            "лидер=%s sig=%zu payload=%s @#456",
-                            rnd->offer_hash.str().c_str(),
-                            envelope->node_signer.container.c_str(), envelope->signature.size(),
-                            blake2b_hash(envelope->msg_payload).str().c_str());
-                else
-                    logNode("BlockStatusREQ: offer=%s: подписи не сходятся (без конверта) @#457",
-                            rnd->offer_hash.str().c_str());
-                return true;
-            }
-            subblock_process(mf->round,route,mf,att,expected_prev,e->hb, is_finished,round_it->second);
-        }
-    }
-    return true;
-}
-
-void Node::Service::process_offer(const THASH_id & offer, const REF_getter<MsgData::Round>& status, const route_t &route, 
-    int round, const REF_getter<MsgData::HeartBeatREQ>&  hb)
-{
-    MUTEX_INSPECTOR;
-
-    auto prev_root_hash=prev_root_hash_Z();
-    b_params b;
-    b.meta=getMetaFull();
-    
-    bool err = false;
-
-    // Лидер детерминирован слотом: блок должен прийти от current_leader().
-    // cli.node_leader (кэш из GetTxREQ) больше не источник истины — иначе нода,
-    // пропустившая GetTxREQ (например, после синка), выпадает из раунда.
-    // Достройку блока новым лидером это допускает: src_node — текущий лидер,
-    // а hb->node_leader может быть предыдущим (кто изначально предложил).
-    if (!err)
-    {
-
-        MUTEX_INSPECTOR;
-        // auto new_root_hash =
-        auto d=data_cache_get(offer);
-        if(!d.valid())
-        {
-            logNode("cannot find offer");
-            return;
-        }
-        auto validateBlockREQ = dynamic_cast<MsgData::ValidateBlockREQ*>(d.get());
-        if(!validateBlockREQ)
-        {
-            logNode("if(!t.validateBlockREQ.valid())");
-            return;
-        }
-        
-
-        auto v = cells::getValuesNoCreateConst(root.get(),db_state.get());
-        b.fees = FeesSnapshot{
-            .gas_per_token        = v->getValue("gas_per_token"),
-            .gas_per_byte         = v->getValue("gas_per_byte"),
-            .gas_per_jsi_step     = v->getValue("gas_per_jsi_step"),
-            .gas_per_hostcall     = v->getValue("gas_per_hostcall"),
-            .gas_per_call         = v->getValue("gas_per_call"),
-            .min_tx_fee           = v->getValue("min_tx_fee"),
-            .gas_node_create      = v->getValue("gas_node_create"),
-            .gas_node_enable      = v->getValue("gas_node_enable"),
-            .gas_node_stake       = v->getValue("gas_node_stake"),
-            .gas_node_update      = v->getValue("gas_node_update"),
-            .gas_node_disable     = v->getValue("gas_node_disable"),
-            .gas_contract_deploy  = v->getValue("gas_contract_deploy"),
-            .gas_create_base      = v->getValue("gas_create_base"),
-            .ttl_seconds_per_gas  = v->getValue("ttl_seconds_per_gas"),
-            .gas_create_address   = v->getValue("gas_create_address"),
-        };
-        b.blockStatusREQ=l_blocks[prev_root_hash_Z()].block_status;
-        // Корень ДО этого субблока: для sb_0 — база раунда (hb->prev_root_hash_1),
-        // для остальных — корень, накопленный предыдущими субблоками.
-        // proceed_merkle до execute_block безвреден: на чистом дереве даёт текущий корень,
-        // его дамп потом перезапишется внутри execute_block.
-        // const THASH_id prev_root = (subblock == 0)
-        //     ? b.blockStatusREQ->hb->prev_root_hash_1
-        //     : proceed_merkle_on_transaction_pool_hashers(root, db_to_save_Z);
-        auto new_root_hash = execute_block(b, b.blockStatusREQ->hb,validateBlockREQ);
-                
-        std::map<std::string, std::string> diffs;
-        for(auto& z:db_to_save_Z.cells)
-        {
-            if(z.first.size()==32)
-            {
-                diffs[z.first]=z.second;
-            }
-            
-        }
-        std::vector<THASH_id> tx_hashes;
-        for(auto & z:validateBlockREQ->transaction_bodies)
-            tx_hashes.push_back(z->getHash());
-
-        b.att_data->tx_hashes = tx_hashes;
-        b.att_data->diffs = diffs;
-        data_cache_add(b.att_data->getHash(),b.att_data.get());
-        // cacheBlockPayloads(t.att_data);
-
-        if(this_node_name==b.meta->leader().name)
-        {
-            REF_getter<MsgData::BlockDiffValidateREQ> rq=new MsgData::BlockDiffValidateREQ;
-            rq->att_data=b.att_data;
-            DBG(logNode("broadcast_MsgEvent_via_broadcaster: att_data %s",rq->att_data->getHash().str().c_str());)
-            broadcast_MsgEvent_via_broadcaster(rq.get(),b.meta->tree_all_nodes);
-        }
-
-        DBG(logNode("in blockinfo atthash %s",b.att_data->getHash().str().c_str());)
-        REF_getter<MsgData::BlockInfo> blockInfo = new MsgData::BlockInfo(new_root_hash,b.att_data->getHash(), offer,prev_root_hash_Z(),b.blockStatusREQ->hb, round);
-
-        REF_getter<MsgData::ValidateBlockRSP> rsp = new MsgData::ValidateBlockRSP();
-
-        rsp->blockInfo = blockInfo;
-        if (getenv("MTJS_TREE_DUMP")) {
-            std::string dbg;
-            for (auto& z : diffs)
-                dbg += base16::encode(z.first).substr(0,12) + ":" +
-                       base16::encode(blake2b_hash(z.second).container).substr(0,12) + " ";
-            logNode("[DIAG leader diff] n=%zu %s", diffs.size(), dbg.c_str());
-        }
-        // rsp->att_data = t.att_data;
-
-        data_cache_add(b.att_data->getHash(),b.att_data.get());
-
-        rsp->node_validator = this_node_name;
-        rsp->sign(my_sk_bls);
-        DBG(logNode("ValidateBlockRSP: подписан epoch=%lld root=%s",
-                (long long)b.blockStatusREQ->hb->new_epoch, new_root_hash.str().c_str());)
-        pass_NodeMsgRSP(rsp.get(), route);
-    }
-#ifdef MEMLEAK_CHECK
-    logNode("!!!!!!!!!!!!!! global REF count %d", get_global_refcount());
-    std::vector<std::string> v;
-    // root->print_calcers(v);
-    // for (auto &z : v)
-    // {
-    //     printf("calcer %s\n", z.c_str());
-    // }
-#endif
-    return;
-
-}
-
-
-void Node::Service::apply_diffs(const THASH_id &att_hash, const route_t& route, int round, const REF_getter<MsgData::BlockInfo>& b)
-{
-    MUTEX_INSPECTOR;
-
     Rollback roll;
-    auto d=data_cache_get(att_hash);
-    if(!d.valid())
-        throw CommonError("if(!d.valid()) @345");
-    auto att_data=dynamic_cast<MsgData::attachment_data*>(d.get());
+
+    // Уже применён/закоммичен? Тогда повторно не применяем.
+    if(b->new_root_hash1 == prev_root_hash_Z())
+    {
+        logNode("apply_diffs: block %s already committed (root=%s) -> skip",
+                b->getHash().str().c_str(), b->new_root_hash1.str().c_str());
+        return;
+    }
+    // Детектор двойного применения одного и того же BlockInfo.
+    {
+        static std::map<std::string,int> applied;
+        auto key=this_node_name.container+"/"+b->getHash().str();
+        int n=++applied[key];
+        if(n>1)
+            logNode("apply_diffs: DOUBLE APPLY block=%s count=%d",
+                    b->getHash().str().c_str(), n);
+    }
+    DBG(logNode("apply_diffs: BlockInfo hash %s",b->getHash().str().c_str()));
+    DBG(logNode("att %s",b->att_data_hash.str().c_str()));
+    auto att_ref=DC_GET(attachment_data, b->att_data_hash);
+    if(!att_ref.valid())
+    {
+        // Аттач ещё не доехал. Его рассылают все валидаторы, так что просто
+        // ждём: повтор придёт со следующим сообщением/раундом.
+        logNode("apply_diffs: att %s not cached yet, skip", b->att_data_hash.str().c_str());
+        return;
+    }
+    auto att_data=att_ref.get();
 
     if(!att_data)
         throw CommonError("if(!att_data) #8463");
+
+    // Кеш content-addressed, но объект могли изменить ПОСЛЕ data_cache_add.
+    // getHash() считается заново, поэтому сверка ловит именно такой случай.
+    {
+        auto fresh=att_data->getHash();
+        if(fresh != b->att_data_hash)
+        {
+            logNode("apply_diffs: att hash mismatch fresh=%s expected=%s -> skip",
+                    fresh.str().c_str(), b->att_data_hash.str().c_str());
+            return;
+        }
+    }
+
+    // Комитет исполняет оффер и НЕ применяет диффы: иначе состояние
+    // сдвинется дважды. Применение — путь не-комитета.
+    if(mf->isMemberCommitte(this_node_name))
+    {
+        logNode("apply_diffs: we are committee -> execute path, skip apply (block=%s)",
+                b->getHash().str().c_str());
+        return;
+    }
+    // Если мы уже исполняли этот раунд сами, применять диффы нельзя:
+    // получится двойное изменение состояния (исполнение + применение).
+    {
+        auto &btc=l_blocks[{b->prev_root, mf->round}];
+        if(btc.processed)
+        {
+            logNode("apply_diffs: we already executed this round -> skip apply (block=%s)",
+                    b->getHash().str().c_str());
+            return;
+        }
+    }
+    // Аттач должен относиться к офферу, который мы приняли. Иначе это блок
+    // из брошенного раунда: его диффы не соответствуют нашему BlockInfo.
+    {
+        auto &btc=l_blocks[{b->prev_root, mf->round}];
+        if(btc.pushOfferCERT.valid() && b->offer_hash != btc.pushOfferCERT->offer_hash)
+        {
+            logNode("apply_diffs: att %s из чужого оффера (%s != %s) -> skip",
+                    b->att_data_hash.str().c_str(), b->offer_hash.str().c_str(),
+                    btc.pushOfferCERT->offer_hash.str().c_str());
+            return;
+        }
+    }
+    logNode("apply_diffs: att %s diffs=%zu prev_root=%s",
+            b->att_data_hash.str().c_str(), att_data->diffs.size(), b->prev_root.str().c_str());
+
+    // База: свёртка дерева должна равняться prev_root блока. Иначе диффы лягут
+    // на чужое состояние, и корень не сойдётся (нода разъедется).
+    {
+        auto expected=b->prev_root;
+        // Проверка базы НЕ должна трогать батч блока: в нём может лежать
+        // уже исполненный результат, ожидающий серта для коммита.
+        _db_to_save chk;
+        auto pre=proceed_merkle_on_transaction_pool_hashers(root, chk);
+        if(expected.container.size() && pre!=expected)
+        {
+            logNode("[DIAG] apply_diffs: root mismatch folded=%s expected=%s -> reload",
+                    pre.str().c_str(), expected.str().c_str());
+            root=getRoot(db_state.get(), prev_block);
+            _db_to_save chk2;
+            pre=proceed_merkle_on_transaction_pool_hashers(root, chk2);
+            logNode("[DIAG] apply_diffs: after reload folded=%s expected=%s",
+                    pre.str().c_str(), expected.str().c_str());
+            if(pre!=expected)
+            {
+                logNode("apply_diffs: still mismatch -> skip (нужен sync)");
+                return;
+            }
+        }
+    }
 
     for(auto& z: att_data->diffs)
     {
@@ -443,21 +158,42 @@ void Node::Service::apply_diffs(const THASH_id &att_hash, const route_t& route, 
     // а листья и так накоплены аксессорами в db_to_save_Z
     auto new_root_hash=proceed_merkle_on_transaction_pool_hashers(root,db_to_save_Z);
 
+    {
+        std::string ik; size_t inn=0;
+        for (auto& z : db_to_save_Z.cells)
+            if (z.first.size()<32) { ik += base16::encode(z.first); ik += base16::encode(z.second); inn++; }
+        logNode("[DIAG] apply_diffs INNER: n=%zu hash=%s (folded=%s expected=%s)",
+                inn, blake2b_hash(ik).str().c_str(), new_root_hash.str().c_str(), b->new_root_hash1.str().c_str());
+    }
     if(new_root_hash!=b->new_root_hash1)
     {
-        throw CommonError("apply_diffs: if(new_root_hash!=b->new_root_hash1)");
+        logNode("apply_diffs: root mismatch new=%s expected=%s diffs=%zu -> reload tree",
+                new_root_hash.str().c_str(), b->new_root_hash1.str().c_str(), att_data->diffs.size());
+        // Дерево уже изменено применёнными диффами — сразу возвращаем его к
+        // закоммиченному состоянию, иначе следующие раунды работают на грязном.
+        db_to_save_Z.cells.clear();
+        root=getRoot(db_state.get(), prev_block);
+        return;
     }
     REF_getter<MsgData::ValidateBlockRSP> rq=new MsgData::ValidateBlockRSP;
     rq->blockInfo=b;
     rq->node_validator=this_node_name;
     rq->sig.sign(my_sk_bls, b->getHash().container);
 
-    pass_NodeMsgRSP(rq.get(),poppedFrontRoute(route));
+    broadcast_MsgEvent_via_broadcaster(rq.get(),mf->tree_all_nodes);
+    // pass_NodeMsgRSP(rq.get(),poppedFrontRoute(route));
+
+    {
+        _db_to_save tmp;
+        auto cur=proceed_merkle_on_transaction_pool_hashers(root,tmp);
+
+        logNode("[DIAG] apply_diffs END: folded=%s expected=%s", cur.str().c_str(), b->new_root_hash1.str().c_str());
+    }
 
 }
 
 
-void Node::Service::commitFinalBlock(const REF_getter<MsgData::BlockAcceptedREQ>& ba,
+void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT>& ba,
                                      const REF_getter<MsgData::attachment_data>& att
                                      )
 {
@@ -500,8 +236,33 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::BlockAcceptedREQ>
     for (auto& z : stale)
         stale_cache[z.first] = { z.second, now };
 
+    // Перед записью: корневая гранула ("") должна быть в батче, и её хеш
+    // должен совпадать с new_root_hash1 коммитируемого блока. Иначе запись
+    // оставит листья без нового корня — ровно та порча, которую ловим.
+    {
+        auto it=db_to_save_Z.cells.find("");
+        auto expected=ba->blockInfo->new_root_hash1;
+        if(it==db_to_save_Z.cells.end())
+        {
+            logNode("commit: NO ROOT GRANULE in batch (expected %s) -> abort write",
+                    expected.str().c_str());
+            return;
+        }
+        auto h=blake2b_hash(it->second);
+        if(h != expected)
+        {
+            logNode("commit: ROOT GRANULE mismatch granule=%s expected=%s -> abort write",
+                    h.str().c_str(), expected.str().c_str());
+            return;
+        }
+    }
     DBG(logNode("db_state->write_granules_batch(db_to_save_Z);");)
-    db_state->write_granules_batch(db_to_save_Z);
+    logNode("commit: write_granules_batch START cells=%zu", (size_t)db_to_save_Z.cells.size());
+    {
+        auto tw=getNow();
+        db_state->write_granules_batch(db_to_save_Z);
+        logNode("commit: write_granules_batch END took %lld us", (long long)(getNow().v - tw.v));
+    }
     if (!local_deletes.empty()) {
         int skipped = 0;
         for (auto& id : local_deletes) {
@@ -536,8 +297,78 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::BlockAcceptedREQ>
     }
     {
         contractHost->contract_cache.clear();
-        root=getRoot(db_state.get(),prev_block);
+        // Свернуть in-memory дерево и сравнить с корнем из БД. Совпало —
+        // кеш состояния НЕ трогаем: getRoot читает и распаковывает всё дерево,
+        // а на каждый блок это дорого.
+        auto t0=getNow();
+        _db_to_save tmp;
+        auto cur=proceed_merkle_on_transaction_pool_hashers(root,tmp);
+        auto dt=(long long)(getNow().v - t0.v);
+        auto expected=prev_root_hash_Z();
+        if(expected.container.size() && cur==expected)
+        {
+            logNode("commit END: tree kept folded=%s (fold %lld us)", cur.str().c_str(), dt);
+        }
+        else
+        {
+            logNode("commit END: mismatch folded=%s expected=%s -> reload", cur.str().c_str(), expected.str().c_str());
+            root=getRoot(db_state.get(),prev_block);
+        }
     }
+}
+
+void add_accepted(const REF_getter<MsgData::ValidateBlockRSP> &r,  const NODE_id& n, BlockMetaFull* mf, std::map<THASH_id, REF_getter<MsgData::ValidateBlockCERT> >& accepted, const i128& minstake)
+{
+    // тот же вариант — это дубль, а не эквивокация
+    i128 stake=i128(0);
+    THASH_id winner;
+    std::map<THASH_id, i128> stakes;
+    auto h=r->blockInfo->getHash();
+
+    for(auto& z:accepted)
+    {
+        for(auto x: z.second->node_validators)
+        {
+            stakes[z.first]+=mf->getPrevStake(x);
+        }
+    }
+    for(auto& z:stakes)
+    {
+        if(z.second> stake)
+        {
+            stake=z.second;
+            winner=z.first;
+        }
+    }
+    // После кворума принимаем только победивший хеш. Важно не создавать
+    // серт для проигравшего хеша: у него не будет ни одной подписи, и
+    // сериализация статуса упадёт на "empty aggregate signature".
+    if(stake * 100 / mf->full_stake_committe > QUORUM && h != winner)
+        return;
+
+    if(!accepted.count(h))
+    {
+        accepted.insert({h,new MsgData::ValidateBlockCERT});
+        accepted[h]->blockInfo=r->blockInfo;
+    }
+    if(accepted[h]->blockInfo->heart_beat->round!=r->blockInfo->heart_beat->round)
+    {
+        return;   
+    }
+    // В серт (и в кворум) берём только нод со стейком >= minstake.
+    // Новые/мелкие ноды продолжают получать рассылку (дерево их не игнорирует),
+    // но их подпись не участвует в акцепте.
+    {
+        auto st=mf->getPrevStake(n);
+        if(minstake.v && st < minstake)
+        {
+            logErr2("add_accepted: %s stake=%s < minstake=%s -> не включаем",
+                    n.container.c_str(), st.str().c_str(), minstake.str().c_str());
+            return;
+        }
+    }
+    accepted[h]->agg_sig.add(r->sig);
+    accepted[h]->node_validators.insert(n);
 }
 
 
@@ -545,6 +376,7 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
 {
     XTRY;
     MUTEX_INSPECTOR;
+    // logNode("ValidateBlockRSP @33");
     if(sync_in_progress)
     {
         logNode("ValidateBlockRSP skipped: sync in progress");
@@ -555,16 +387,39 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
     if(!r->blockInfo.valid() || !r->blockInfo->heart_beat.valid())
         throw CommonError("ValidateBlockRSP: no blockInfo/heart_beat @#447");
 
+    {   // отладка догона: только если скип реально задан
+        auto sk=catchup_skip_until();
+        if(sk>0 && r->blockInfo->heart_beat->new_epoch <= sk) return true;
+    }
+
+    // Поздний голос за уже принятую (или более старую) эпоху — штатная ситуация:
+    // события долетают асинхронно после коммита. Отсекаем до тяжёлых проверок и без лога.
+    if(r->blockInfo->heart_beat->new_epoch < epoch_current())
+        return true;
+
     if (r->blockInfo->heart_beat->prev_root_hash_1 != prev_root_hash_Z())
     {
-        logNode("ValidateBlockRSP: validated block prev_root_hash not matching with current prev_root_hash from %s", src_node.container.c_str());
+        logNode("ValidateBlockRSP: prev_root mismatch (vote_epoch=%lld my_epoch=%lld vote_prev=%s my_prev=%s) from %s",
+                (long long)r->blockInfo->heart_beat->new_epoch, (long long)epoch_current(),
+                r->blockInfo->heart_beat->prev_root_hash_1.str().c_str(),
+                prev_root_hash_Z().str().c_str(), src_node.container.c_str());
         return true;
     }
-    auto &bt = l_blocks[prev_root_hash_Z()];
-    if(!bt.block_status.valid())
-        throw CommonError("if(!bt.block_status.valid())");
-
     auto mf=getMetaFull();
+    auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
+
+    // hb внутри BlockInfo должен совпадать с тем, что мы приняли в BlockStartCERT.
+    // Это закрывает сразу эпоху, раунд и базу: они все внутри hb_hash.
+    if(bt.blockStartCERT.valid() && r->blockInfo->heart_beat->getHash() != bt.blockStartCERT->hb_hash)
+    {
+        logNode("ValidateBlockRSP: hb mismatch vote_hb=%s cert_hb=%s from %s",
+                r->blockInfo->heart_beat->getHash().str().c_str(),
+                bt.blockStartCERT->hb_hash.str().c_str(), src_node.container.c_str());
+        return true;
+    }
+    // if(!bt.block_status.valid())
+    //     throw CommonError("if(!bt.block_status.valid())");
+
     // auto &n=mf
     auto pk=mf->getBlsPk(r->node_validator);
     if(!pk)
@@ -577,15 +432,103 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
         logNode("if(!r->verify(*pk))");
         return true;
     }
-    {
-        auto rit=bt.block_status->rounds.find(r->blockInfo->round);
-        if(rit==bt.block_status->rounds.end())
-            throw CommonError("if(rit==bt.block_status->rounds.end())");
 
-        {
-            rit->second->add_accepted(r,src_node,mf.get());
-        }
+    if(!bt.pushOfferCERT.valid())
+    {
+        logNode("if(!bt.pushOfferCERT.valid()) 22#");
+        return true;
     }
+    if(r->blockInfo->offer_hash!=bt.pushOfferCERT->offer_hash)
+    {
+        logNode("if(r->blockInfo->offer_hash!=bt.pushOfferCERT->offer_hash)");
+        return true;
+    }
+    auto h=r->blockInfo->getHash();
+        {
+        i128 minstake=i128(0);
+        auto vv=cells::getValuesNoCreateConst(root.get(), db_state.get());
+        if(vv.valid()) minstake=i128(vv->getValue("validator_min_stake"));
+        add_accepted(r,src_node,mf.get(),bt.m_ValidateBlockCERT,minstake);
+    }
+
+    {
+        size_t hashes=bt.m_ValidateBlockCERT.size(), votes=0;
+        std::string hs;
+        for(auto& z:bt.m_ValidateBlockCERT)
+        {
+            votes+=z.second->node_validators.size();
+            hs+=z.first.str().substr(0,8)+":"+std::to_string(z.second->node_validators.size())+" ";
+        }
+        logNode("votes: hashes=%zu total=%zu [%s]", hashes, votes, hs.c_str());
+    }
+    sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_VALIDATE_BLOCK_END,NULL,NULL,0.05,this));
+
     XPASS;
     return true;
+}
+
+void Node::Service::ALARM_VALIDATE_BLOCK_END()
+{
+    // logNode("void Node::Service::ALARM_VALIDATE_BLOCK_END()");
+    auto mf=getMetaFull();
+    auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
+    THASH_id winner_all;
+    i128 maxstake_all;
+    THASH_id winner_com;
+    i128 maxstake_com;
+    for(auto& z: bt.m_ValidateBlockCERT)
+    {
+        i128 stake_all;
+        i128 stake_committe;
+        for(auto& n: z.second->node_validators)
+        {
+            auto s=mf->getPrevStake(n);
+            if(mf->isMemberCommitte(n))
+            {
+                stake_committe+=s;
+            }
+            stake_all+=s;
+        }
+        if(stake_all > maxstake_all)
+        {
+            maxstake_all=stake_all;
+            winner_all=z.first;
+        }
+        if(stake_committe > maxstake_com)
+        {
+            maxstake_com=stake_committe;
+            winner_com=z.first;
+        }
+
+    }
+    
+    bool quorum_committe=maxstake_com * 100 / mf->full_stake_committe > QUORUM;
+    bool quorum_all=maxstake_all*100 / mf->full_stake_all > QUORUM;
+
+    DBG(logNode("ALARM_VALIDATE_BLOCK_END: quorum_committe %d",quorum_committe));
+    DBG(logNode("ALARM_VALIDATE_BLOCK_END: quorum_all %d",quorum_all));
+    if(quorum_committe && !mf->isMemberCommitte(this_node_name) && !bt.diff_applied ) 
+    {
+        bt.diff_applied=true;
+        apply_diffs(bt.m_ValidateBlockCERT[winner_com]->blockInfo);
+        DBG(logNode("apply_diffs"));
+    }
+    if(winner_all!=winner_com)
+    throw CommonError("if(winner_all!=winner_com)");
+    if(quorum_all)
+    {
+        DBG(logNode("quorum_all"));
+        auto &ba=bt.m_ValidateBlockCERT[winner_all];
+        auto d=data_cache_get(ba->blockInfo->att_data_hash);
+        if(!d.valid())
+            throw CommonError("if(!d.valid())");
+        auto *att=dynamic_cast<MsgData::attachment_data*> (d.get());
+        if(!att)
+            throw CommonError("if(!att)");
+        finalize_round(att,ba);
+    }
+    else 
+    {
+        DBG(logNode("ALARM_VALIDATE_BLOCK_END: !quorum_all"));
+    }
 }

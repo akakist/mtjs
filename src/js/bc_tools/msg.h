@@ -63,10 +63,9 @@ namespace msgid
     {
         HeartBeatREQ=0,
         // HeartBeatRSP=1,
-        ValidateBlockREQ=2,
         ValidateBlockRSP=3,
         BlockInfo=4,
-        BlockAcceptedREQ=5,
+        ValidateBlockCERT=5,
         GetTxREQ=6,GetTxRSP=7,
         // DoHeartBeatREQ=9,
         // ConfirmLeaderREQ=10, ConfirmLeaderRSP=11,
@@ -89,11 +88,17 @@ namespace msgid
         ScanREQ=37, ScanRSP=38,
         GetNodesREQ=41, GetNodesRSP=42,
         UnlockRoundREQ=45,
-        BlockStatusREQ=47,
+        // BlockStatusREQ=47,
         // SubBlock=48,
         Round=49,
         // Slash=50,
         Integer=51,
+        BlockStartREQ,
+        BlockStartRSP,
+        BlockStartCERT,
+        PushOfferREQ,
+        PushOfferRSP,
+        PushOfferCERT,
     };
 
 }

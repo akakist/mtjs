@@ -68,7 +68,14 @@ struct BlockMetaFull: public Refcountable
     }
     NodeElement& leader()
     {
-        return committee_vne[0];
+        // Лидер меняется по раундам (и по слотам внутри раунда), а не фиксирован.
+        // Мёртвый лидер иначе блокирует высоту навсегда: BlockStartREQ некому слать.
+        size_t n=committee_vne.size();
+        if(!n)
+            return committee_vne[0];
+        int r=round;
+        size_t idx=(size_t)(((r % (int)n) + (int)n) % (int)n);
+        return committee_vne[idx];
     };
     std::string leader_ip;
     int round;

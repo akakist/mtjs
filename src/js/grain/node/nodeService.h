@@ -1,5 +1,10 @@
 #pragma once
 
+/// Типизированный доступ к кешу сообщений:
+///   auto off = DC_GET(PushOfferREQ, hash);
+/// Имя типа совпадает с msgid, dynamic_cast не используется.
+#define DC_GET(TYPE, HASH) data_cache_get_as<MsgData::TYPE>((HASH), msgid::TYPE)
+
 #include <atomic>
 #include <functional>
 #include "broadcaster.h"
@@ -19,16 +24,17 @@
 #include "db_to_save.h"
 #include "blst_cp.h"
 
-#include "md/md_BlockAcceptedREQ.h"
+#include "md/md_ValidateBlockCERT.h"
 
 #include "md/md_ValidateBlockRSP.h"
-#include "md/md_ValidateBlockREQ.h"
+#include "md/md_PushOffer.h"
 #include "md/md_GetTxREQ.h"
 #include "md/md_GetTxRSP.h"
-#include "md/md_BlockAcceptedREQ.h"
+#include "md/md_ValidateBlockCERT.h"
 #include "md/md_BlockDiffValidateREQ.h"
 #include "md/md_UnlockRoundREQ.h"
 #include "md/md_BlockStatusREQ.h"
+#include "md/md_BlockStart.h"
 
 #include "blockMeta.h"
 
@@ -90,6 +96,10 @@ namespace Node
         TIMER_BLOCK_STATUS,   // периодическая рассылка статуса лидером (200 мс)
         // TIMER_BLOCK_EXPIRED,
         ALARM_DL_TIMEOUT,   // шаг 3: повтор сбора сертификата 2/3
+        TIMER_BLOCK_START,
+        ALARM_BLOCK_START_END,
+        ALARM_OFFER_END,
+        ALARM_VALIDATE_BLOCK_END,
 
     };
     class Service:
@@ -133,16 +143,19 @@ namespace Node
         bool on_GetHashedDataRSP(const bcEvent::GetHashedDataRSP* e);
         // env — конверт NodeMsgREQ со стек-кадром вызывающего: нужен для улики
         // (подпись лидера над payload), голый указатель, живёт весь вызов
-        bool BlockStatusREQ(const MsgData::BlockStatusREQ* e, const NODE_id& src_node,
-                            const route_t& route, const bcEvent::NodeMsgREQ* env);
         bool GetPrevBlockRSP(const bcEvent::GetPrevBlockRSP* e);
 
 
         bool GetTxRSP(const MsgData::GetTxRSP* r, const NODE_id & src_node, const route_t& route);
-        bool ValidateBlockREQ(const MsgData::ValidateBlockREQ* r, const NODE_id & src_node, const route_t& route);
+        bool PushOfferREQ(const MsgData::PushOfferREQ* r, const NODE_id & src_node, const route_t& route);
+        bool PushOfferRSP(const MsgData::PushOfferRSP* r, const NODE_id & src_node, const route_t& route);
+        bool PushOfferCERT(const MsgData::PushOfferCERT* r, const NODE_id & src_node, const route_t& route);
         bool ValidateBlockRSP(const MsgData::ValidateBlockRSP* r, const NODE_id & src_node, const route_t& route);
 
         bool BlockDiffValidateREQ(const MsgData::BlockDiffValidateREQ* r, const NODE_id & src_node, const route_t& route);
+
+        bool BlockStartREQ(const MsgData::BlockStartREQ* r, const NODE_id & src_node, const route_t& route);
+        bool BlockStartRSP(const MsgData::BlockStartRSP* r, const NODE_id & src_node, const route_t& route);
 
         bool NodeMsgREQ(const bcEvent::NodeMsgREQ* m);
         bool NodeMsgRSP(const bcEvent::NodeMsgRSP* m);
@@ -155,27 +168,41 @@ namespace Node
         void broadcast_MsgEvent_via_broadcaster(const REF_getter<MsgData::Base>& p,  const TreeNode &tree);
         void pass_NodeMsgRSP(const MsgData::Base *e,const route_t& r);
 
+        bool BlockStartCERT(const MsgData::BlockStartCERT *r, const NODE_id &src_node, const route_t &route);
+
+        bool verify_blockStartCERT(const REF_getter<MsgData::BlockStartCERT>& blockStartCERT);
+        bool verify_pushOfferCERT(const REF_getter<MsgData::PushOfferCERT> &c, BlockMetaFull* mf);
 
 
         struct block_leader
         {
-
+            bool quorum_block_start=false;
             std::set<THASH_id> sent_tx;
-            /// Хеши субблоков, чьи подписи уже проверены в этом блоке.
-            /// Пока субблок добирает голоса, хеш меняется -> перепроверяем.
-            // std::set<THASH_id> verified_subblocks;
-            /// Накопленные за блок комиссии: снимаем с юзеров в субблоках,
-            /// раздаём нодам один раз в финальном (пустом) субблоке.
-            // i128 pending_fees=i128(0);
-            // Дампов на субблоки больше нет: диффы живут в attachment_data
-            // (получаются по офферу -> BlockInfo -> att_data_hash), а свёртка
-            // пишется сразу в db_to_save_Z
 
-            REF_getter<MsgData::BlockStatusREQ> block_status = nullptr;
-            std::map<THASH_id, REF_getter<bcEvent::NodeMsgREQ>> statuses__Y;
+            REF_getter<MsgData::HeartBeatREQ> hb_0=nullptr;
+            REF_getter<MsgData::BlockStartCERT> blockStartCERT = nullptr;
+
+            REF_getter<MsgData::PushOfferREQ> pushOfferREQ = nullptr;
+            REF_getter<MsgData::PushOfferCERT> pushOfferCERT = nullptr;
+            bool pushOfferCERT_sent=false;
+            // один оффер = одно исполнение на (prev_root, round)
+            bool processed=false;
+            std::map<THASH_id, REF_getter<MsgData::ValidateBlockCERT> > m_ValidateBlockCERT;
+            // REF_getter<MsgData::BlockStatusREQ> block_status = nullptr;
+            // std::map<THASH_id, REF_getter<bcEvent::NodeMsgREQ>> statuses__Y;
+
+            /// client
+            bool blockStart_replied=false;
+            bool pushOffer_replied=false;
+            bool diff_applied = false;
+            
         };
         _db_to_save db_to_save_Z;
 
+        void TIMER_BLOCK_START();
+        void ALARM_BLOCK_START_END();
+        void ALARM_OFFER_END();
+        void ALARM_VALIDATE_BLOCK_END();
 
 
         /// Синк идёт: гейт для всех обработчиков консенсуса.
@@ -195,7 +222,7 @@ namespace Node
         // void sync_watchdog_arm();
         // void sync_watchdog_stop();
 
-        std::map<THASH_id,block_leader> l_blocks;
+        std::map<std::pair<THASH_id,int>,block_leader> l_blocks;
         std::map<NODE_id,std::map<int64_t,std::set<int64_t> > > filter_NodeMsgREQ;
         /// anti-replay для syncGetGranulesREQ: последний принятый current_time (mks) на узел
         std::map<NODE_id,int64_t> last_sync_req_time;
@@ -222,17 +249,28 @@ namespace Node
         std::map<int64_t, dl_task> dl_tasks;
         int64_t dl_task_seq = 0;
 
-        // Статус по высотам: лидер хранит/ретранслирует, ноды подхватывают.
-        // std::map<int64_t, REF_getter<MsgData::BlockStatusREQ>> block_status;
-        // void mergeBlockStatus(const MsgData::BlockStatusREQ* e, int64_t epoch);
-        void broadcastCurrentBlockStatus(bool round_finished);
         bool dl_test_done = false;   // тест-хук MTJS_TEST_DL_FETCH — один раз
 
-        /// Кеш консенсуса. disk=true — дополнительно писать в RocksDB под префиксом
-        /// CACHE_PREFIX (переживает рестарт внутри блока: флаги, записи голосов).
-        /// get с disk=true — fallback: нет в памяти, читаем с диска и популируем её.
         void data_cache_add(const THASH_id &h, const REF_getter<MsgData::Base>& p, bool disk=false);
         REF_getter<MsgData::Base> data_cache_get(const THASH_id& h, bool disk=false);
+
+        /// Типизированное доставание из кеша: проверяем msgid->type и делаем
+        /// static_cast вместо dynamic_cast (дешевле, и без RTTI-поиска).
+        /// Возвращает пустой REF_getter, если данных нет или тип не тот.
+        template<typename T>
+        REF_getter<T> data_cache_get_as(const THASH_id& h, int mtype, bool disk=false)
+        {
+            auto d=data_cache_get(h, disk);
+            if(!d.valid())
+                return REF_getter<T>();
+            if(d->type!=mtype)
+            {
+                logNode("data_cache_get_as: type mismatch want=%d got=%d hash=%s",
+                        mtype, d->type, h.str().c_str());
+                return REF_getter<T>();
+            }
+            return REF_getter<T>(static_cast<T*>(d.get()));
+        }
         /// Ключи кеша, уже лежащие на диске: удаляются в том же батче, что блок.
         std::set<std::string> data_cache_disk_keys;
         /// attachment_data из кеша по хешу; нет в кеше — ошибка логики (бросает)
@@ -245,34 +283,21 @@ namespace Node
                       std::function<void(bool)> done);
 
         std::string self_ip();
-        /// Источники для подгрузки данных субблоков (лидер + enabled-ноды), ip без дублей.
-        /// Источники для async_dl — ip подписавших субблок: данные у них точно есть.
-        /// Ключ записи голоса: позиция + стадия ("accept"/"slash"). Не зависит от
-        /// offer_hash — иначе подмена оффера лидером обходила бы защиту.
-        /// Write-ahead: один голос на (позиция, стадия). false — уже подписывали
-        /// другое, подписывать нельзя (это была бы доказуемая эквивокация).
-        // bool vote_once(const THASH_id& k, const REF_getter<MsgData::BlockInfo>& info);
-
-        /// Откуда тянуть оффер/аттач: лидер первым, затем подписанты субблока.
-        // std::vector<std::string> dl_sources(const REF_getter<MsgData::Base>& b, const REF_getter<BlockMetaFull>& mf);
-        // /// Колбэк async_dl: только будит идемпотентную обработку статуса (не мутирует состояние).
-        // void wake_status(const route_t& route);
-        /// Обработка одного субблока текущего статуса: проверка подписей, стадии
-        /// (голос за оффер → кворум комитета → apply диффов → кворум диффов → финал),
-        /// догрузка отсутствующих данных через async_dl.
-        /// Ищет субблок по offer_hash в актуальном block_status; attempt — защита от зацикливания.
-        // void process_status_subblock(const THASH_id& offer_hash, int round, const route_t& route, int attempt=1);
-        /// Записать финальный блок в БД и переключить prev_block (общий хвост с BlockDBStore).
-        void commitFinalBlock(const REF_getter<MsgData::BlockAcceptedREQ>& ba2,
+        void commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT>& ba2,
                                      const REF_getter<MsgData::attachment_data>& atts);
-        /// Раунд завершён (finished) и все субблоки собраны: слить их дампы в один
-        /// батч (поздние гранулы перезаписывают ранние) и сбросить в базу как в BlockStore.
-        void finalize_round(int round, const route_t& route,
-                                      const REF_getter<MsgData::attachment_data>& att, const REF_getter<MsgData::BlockAcceptedREQ>& ba);
+        void finalize_round(const REF_getter<MsgData::attachment_data>& att, const REF_getter<MsgData::ValidateBlockCERT>& ba);
         
         std::map<THASH_id/* block */,std::map<int, REF_getter<BlockMetaFull>> >block_meta;
                                     
         REF_getter<BlockMetaFull> getMetaFull(const THASH_id &meta_root_hash = THASH_id());
+
+        /// Отладка догона: для ноды MTJS_SKIP_NODE игнорировать блоки
+        /// до эпохи MTJS_SKIP_BLOCKS включительно. По умолчанию 0 (выключено).
+        int64_t catchup_skip_until();
+
+        /// Проверка чужого серта блока по СВОЕМУ состоянию: подписи всех
+        /// подписантов + кворум по стейкам, которые нода знает.
+        bool verify_block_cert(const REF_getter<MsgData::ValidateBlockCERT>& c, BlockMetaFull* mf);
 
         THASH_id prev_root_hash_Z()
         {
@@ -292,7 +317,7 @@ namespace Node
         // Подписанный нами BlockInfo (замок): не даёт подписать два блока на одной высоте.
         // Хранится в БД под "...signed_block...", подгружается при старте.
         // REF_getter<MsgData::BlockInfo> block_lock;
-        REF_getter<MsgData::BlockAcceptedREQ> prev_block;
+        REF_getter<MsgData::ValidateBlockCERT> prev_block;
 
         // ── Шаг 3: сертификат 2/3 за (epoch, root) ──────────────────────────
         // Свои подписанные ValidateBlockRSP: отдаются по GetValidateBlockRSPREQ
@@ -300,7 +325,7 @@ namespace Node
         // применения блока (часть комитета к моменту сбора уже применила).
         // std::map<int64_t, REF_getter<MsgData::ValidateBlockRSP>> my_signed_rsp;
         // hb чужого лидера, виденный в PingREQ: признак, что на высоте был
-        // подписан блок, даже если мы сами ValidateBlockREQ не получали.
+        // подписан блок, даже если мы сами PushOfferREQ не получали.
         // std::map<int64_t, REF_getter<MsgData::HeartBeatREQ>> seen_hb;
 
         
@@ -314,7 +339,7 @@ namespace Node
         {
             l_blocks.clear();
             block_meta.clear();
-            transaction_pool.clear();
+            // transaction_pool.clear();
             prev_block=NULL;
 
         }
@@ -323,13 +348,13 @@ namespace Node
 
 
         std::vector<REF_getter<MsgData::TX>>  collectTx();
-        THASH_id execute_block(b_params &b,  const REF_getter<MsgData::HeartBeatREQ> &lc, MsgData::ValidateBlockREQ* txs);
+        THASH_id execute_block(b_params &b,  const REF_getter<MsgData::HeartBeatREQ> &lc, MsgData::PushOfferREQ* txs);
         /// Детерминированный слэш: проверить эвиденс двойной подписи и сжечь стейк.
 
 
         void calc_fee_rewards_nodes(b_params& t, const REF_getter<MsgData::HeartBeatREQ> &lc, i128 total_fees);
 
-        bool verify_block_all(const REF_getter<MsgData::BlockAcceptedREQ>& lc);
+        bool verify_block_all(const REF_getter<MsgData::ValidateBlockCERT>& lc);
 
         std::optional<std::string> execute_transaction(const THASH_id &tx_id, b_params &b, const ADDRESS_id &senderAddress,
                 const REF_getter<MsgData::TX> &tx, int64_t epoch);
@@ -413,20 +438,11 @@ namespace Node
 
         bool on_LiteSetUplinkREQ(const bcEvent::LiteSetUplinkREQ* e);
         void collect_granules_since_blocktimestamp(Cellable *c, IDatabase *db, TIME_mks block_timestamp, std::vector<std::pair<std::string,std::string>>&dbdump, int64_t& cnt, const route_t &route);
-        void process_offer(const THASH_id & offer, const REF_getter<MsgData::Round>& status, const route_t &route, 
-                    int round, const REF_getter<MsgData::HeartBeatREQ>&  hb);
+        void process_offer(const REF_getter<MsgData::PushOfferREQ> & offer,const REF_getter<MsgData::HeartBeatREQ> & hb);
         
 
-        void apply_diffs(const THASH_id &att_hash, const route_t& route, int round, const REF_getter<MsgData::BlockInfo>& b);
+        void apply_diffs(const REF_getter<MsgData::BlockInfo>& b);
 
-        bool verify_round_sigs(int round, const route_t& route, const REF_getter<MsgData::Round>& b,
-                               const REF_getter<BlockMetaFull>& mf);
-
-        void subblock_process(int round, const route_t& route,
-                               const REF_getter<BlockMetaFull>& mf,
-                               REF_getter<MsgData::attachment_data>& att,
-                               const THASH_id& expected_prev,
-                                const REF_getter<MsgData::HeartBeatREQ>& hb, bool is_finished, REF_getter<MsgData::Round>& rnd);
 
     };
 
