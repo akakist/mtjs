@@ -140,7 +140,6 @@ namespace Node
         bool ClientMsg(const bcEvent::ClientMsg *e);
 
         bool RequestIncoming(const httpEvent::RequestIncoming* e);
-        bool GetPrevBlockREQ(const bcEvent::GetPrevBlockREQ* e);
         // Можем ли мы валидировать состояние на базе из hb: читаем корневую
         // гранулу "" и сравниваем хеш её буфера с hb->prev_root_hash_1.
         bool can_validate(const REF_getter<MsgData::HeartBeatREQ>& hb);
@@ -148,7 +147,6 @@ namespace Node
         bool on_GetHashedDataRSP(const bcEvent::GetHashedDataRSP* e);
         // env — конверт NodeMsgREQ со стек-кадром вызывающего: нужен для улики
         // (подпись лидера над payload), голый указатель, живёт весь вызов
-        bool GetPrevBlockRSP(const bcEvent::GetPrevBlockRSP* e);
 
 
         bool GetTxRSP(const MsgData::GetTxRSP* r, const NODE_id & src_node, const route_t& route);

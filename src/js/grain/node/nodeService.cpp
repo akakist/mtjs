@@ -342,10 +342,6 @@ bool Node::Service::handleEvent(const REF_getter<Event::Base> &e)
             return NodeMsgREQ((const bcEvent::NodeMsgREQ *)e.get());
         case bcEventEnum::NodeMsgRSP:
             return NodeMsgRSP((const bcEvent::NodeMsgRSP *)e.get());
-        case bcEventEnum::GetPrevBlockREQ:
-            return GetPrevBlockREQ((const bcEvent::GetPrevBlockREQ *)e.get());
-        case bcEventEnum::GetPrevBlockRSP:
-            return GetPrevBlockRSP((const bcEvent::GetPrevBlockRSP *)e.get());
         case bcEventEnum::GetHashedDataREQ:
             return on_GetHashedDataREQ((const bcEvent::GetHashedDataREQ *)e.get());
         case bcEventEnum::GetHashedDataRSP:
@@ -377,10 +373,6 @@ bool Node::Service::handleEvent(const REF_getter<Event::Base> &e)
                 return ClientMsg((const bcEvent::ClientMsg *)ev->e.get());
             case bcEventEnum::AddTxREQ:
                 return AddTxREQ(static_cast<const bcEvent::AddTxREQ *>(ev->e.get()));
-            case bcEventEnum::GetPrevBlockREQ:
-                return GetPrevBlockREQ(static_cast<const bcEvent::GetPrevBlockREQ *>(ev->e.get()));
-            case bcEventEnum::GetPrevBlockRSP:
-                return GetPrevBlockRSP(static_cast<const bcEvent::GetPrevBlockRSP *>(ev->e.get()));
             case bcEventEnum::GetHashedDataREQ:
                 return on_GetHashedDataREQ(static_cast<const bcEvent::GetHashedDataREQ *>(ev->e.get()));
             case bcEventEnum::GetHashedDataRSP:
@@ -410,10 +402,6 @@ bool Node::Service::handleEvent(const REF_getter<Event::Base> &e)
                 return ClientMsg((const bcEvent::ClientMsg *)ev->e.get());
             case bcEventEnum::AddTxREQ:
                 return AddTxREQ(static_cast<const bcEvent::AddTxREQ *>(ev->e.get()));
-            case bcEventEnum::GetPrevBlockREQ:
-                return GetPrevBlockREQ(static_cast<const bcEvent::GetPrevBlockREQ *>(ev->e.get()));
-            case bcEventEnum::GetPrevBlockRSP:
-                return GetPrevBlockRSP(static_cast<const bcEvent::GetPrevBlockRSP *>(ev->e.get()));
             case bcEventEnum::syncGetGranulesREQ:
                 return syncGetGranulesREQ((const bcEvent::syncGetGranulesREQ *)ev->e.get());
             case bcEventEnum::syncGetGranulesRSP:
@@ -1061,23 +1049,6 @@ bool Node::Service::verify_block_all(const REF_getter<MsgData::ValidateBlockCERT
 
 
 
-/// @brief надо поменять как договаривались.
-bool Node::Service::GetPrevBlockREQ(const bcEvent::GetPrevBlockREQ *e)
-{
-    MUTEX_INSPECTOR;
-    logNode("GetPrevBlockREQ: asked hash=%s", e->hash.str().c_str());
-    REF_getter<MsgData::ValidateBlockCERT> blk;
-    if(e->hash.container.empty())
-        blk = prev_block;                       // «дай свой последний»
-    else if (prev_block.valid() &&
-        prev_block->blockInfo->new_root_hash1 == e->hash)
-        blk = prev_block;
-    logNode("GetPrevBlockREQ: reply=%s local_prev=%s",
-            blk.valid() ? "block" : "EMPTY",
-            prev_block.valid() ? prev_root_hash_Z().str().c_str() : "none");
-    passEvent(new bcEvent::GetPrevBlockRSP(blk, poppedFrontRoute(e->route)));
-    return true;
-}
 
 int64_t Node::Service::catchup_skip_until()
 {
@@ -1119,12 +1090,12 @@ bool Node::Service::verify_block_cert(const REF_getter<MsgData::ValidateBlockCER
         return false;
     }
     bool ok = mf->full_stake_all.v ? (stake*100/mf->full_stake_all > QUORUM) : false;
-    logNode("verify_block_cert: epoch=%lld stake=%s/%s signers=%zu -> %d",
+    DBG(logNode("verify_block_cert: epoch=%lld stake=%s/%s signers=%zu -> %d",
             (long long)c->blockInfo->heart_beat->new_epoch, stake.str().c_str(),
-            mf->full_stake_all.str().c_str(), c->node_validators.size(), (int)ok);
+            mf->full_stake_all.str().c_str(), c->node_validators.size(), (int)ok));
     return ok;
 }
-
+#ifdef KALL
 bool Node::Service::GetPrevBlockRSP(const bcEvent::GetPrevBlockRSP *e)
 {
     MUTEX_INSPECTOR;
@@ -1190,7 +1161,7 @@ bool Node::Service::GetPrevBlockRSP(const bcEvent::GetPrevBlockRSP *e)
 
     return true;
 }
-
+#endif
 
 // ── data plane: кеш данных и задачи async_dl ────────────────────────────
 std::string Node::Service::self_ip()

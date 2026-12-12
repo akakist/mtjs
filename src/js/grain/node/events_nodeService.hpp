@@ -29,8 +29,6 @@ inline std::set<EVENT_id> getEvents_nodeService()
 	out.insert(bcEventEnum::ClientMsgReply);
 	out.insert(bcEventEnum::GetHashedDataREQ);
 	out.insert(bcEventEnum::GetHashedDataRSP);
-	out.insert(bcEventEnum::GetPrevBlockREQ);
-	out.insert(bcEventEnum::GetPrevBlockRSP);
 	out.insert(bcEventEnum::LiteSetUplinkREQ);
 	out.insert(bcEventEnum::NodeMsgREQ);
 	out.insert(bcEventEnum::NodeMsgRSP);
@@ -67,8 +65,6 @@ inline void regEvents_nodeService()
 	iUtils->registerEvent(bcEvent::ClientMsgReply::construct);
 	iUtils->registerEvent(bcEvent::GetHashedDataREQ::construct);
 	iUtils->registerEvent(bcEvent::GetHashedDataRSP::construct);
-	iUtils->registerEvent(bcEvent::GetPrevBlockREQ::construct);
-	iUtils->registerEvent(bcEvent::GetPrevBlockRSP::construct);
 	iUtils->registerEvent(bcEvent::LiteSetUplinkREQ::construct);
 	iUtils->registerEvent(bcEvent::NodeMsgREQ::construct);
 	iUtils->registerEvent(bcEvent::NodeMsgRSP::construct);

@@ -296,6 +296,7 @@ bool Node::Service::PushOfferRSP(const MsgData::PushOfferRSP* r, const NODE_id &
 void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offer,const REF_getter<MsgData::HeartBeatREQ> & hb)
 {
     MUTEX_INSPECTOR;
+    logNode("process_offer");
     // Тела берём из коллекции по ссылке. Нет коллекции -> исполнять нечего.
     REF_getter<MsgData::TxCollection> col;
     if(offer->txs_hash.container.size())
@@ -419,7 +420,8 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
         data_cache_add(b.att_data->getHash(),b.att_data.get());
 
         // cacheBlockPayloads(t.att_data);
-        logNode("leader %s",b.meta->leader().name.container.c_str());
+        if(this_node_name.container=="n0")
+            logNode("leader %s",b.meta->leader().name.container.c_str());
         // Аттач рассылают ВСЕ валидаторы, а не только лидер: потеря одного
         // сообщения не должна блокировать применение блока у остальных.
         // Исполнение детерминировано, поэтому аттачи у всех одинаковые.

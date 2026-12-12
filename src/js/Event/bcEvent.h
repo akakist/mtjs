@@ -40,9 +40,7 @@ namespace bcEventEnum
     const EVENT_id SendToChildAck(ghash("@g_SendToChildAck"));
     const EVENT_id StreamBlock(ghash("@g_StreamBlock"));
     const EVENT_id HeartBeatREQ(ghash("@g_HeartBeatREQ"));
-    const EVENT_id GetPrevBlockREQ(ghash("@g_GetPrevBlockREQ"));
     const EVENT_id SyncRequired(ghash("@g_SyncRequired"));
-    const EVENT_id GetPrevBlockRSP(ghash("@g_GetPrevBlockRSP"));
     const EVENT_id GetHashedDataREQ(ghash("@g_GetHashedDataREQ"));
     const EVENT_id GetHashedDataRSP(ghash("@g_GetHashedDataRSP"));
     const EVENT_id GetUserNonceREQ(ghash("@g_GetUserNonceREQ"));
@@ -459,31 +457,6 @@ namespace bcEvent
         void pack(outBuffer &o) const { o<<cert; }
     };
 
-    class GetPrevBlockREQ : public Event::Base
-    {
-    public:
-        static Base *construct(const route_t &r) { return new GetPrevBlockREQ(r); }
-        GetPrevBlockREQ(const THASH_id &_hash, const route_t &r)
-            : Base(bcEventEnum::GetPrevBlockREQ, r), hash(_hash) {}
-        THASH_id hash;
-        GetPrevBlockREQ(const route_t &r)
-            : Base(bcEventEnum::GetPrevBlockREQ, r) {}
-        void unpack(inBuffer &o) { o>>hash; }
-        void pack(outBuffer &o) const { o<<hash; }
-    };
-    class GetPrevBlockRSP : public Event::Base
-    {
-    public:
-        static Base *construct(const route_t &r) { return new GetPrevBlockRSP(r); }
-        GetPrevBlockRSP(const REF_getter<MsgData::ValidateBlockCERT> &_block, const route_t &r)
-            : Base(bcEventEnum::GetPrevBlockRSP, r), block(_block) {}
-        /// @brief  заменить как договаривались
-        REF_getter<MsgData::ValidateBlockCERT> block;
-        GetPrevBlockRSP(const route_t &r)
-            : Base(bcEventEnum::GetPrevBlockRSP, r) {}
-        void unpack(inBuffer &o) { o>>block; }
-        void pack(outBuffer &o) const { o<<block; }
-    };
 
     // Запрос данных по хешу(ам) с id задачи. Ответ — GetHashedDataRSP с тем же
     // task_id; источники задаёт вызывающая сторона.
