@@ -28,6 +28,7 @@
 
 #include "md/md_ValidateBlockRSP.h"
 #include "md/md_PushOffer.h"
+#include "md/md_TxCollection.h"
 #include "md/md_GetTxREQ.h"
 #include "md/md_GetTxRSP.h"
 #include "md/md_ValidateBlockCERT.h"
@@ -100,6 +101,7 @@ namespace Node
         ALARM_BLOCK_START_END,
         ALARM_OFFER_END,
         ALARM_VALIDATE_BLOCK_END,
+        ALARM_SYNC_REQUIRED,   // дебаунс на получение head-сертов
 
     };
     class Service:
@@ -139,6 +141,9 @@ namespace Node
 
         bool RequestIncoming(const httpEvent::RequestIncoming* e);
         bool GetPrevBlockREQ(const bcEvent::GetPrevBlockREQ* e);
+        // Можем ли мы валидировать состояние на базе из hb: читаем корневую
+        // гранулу "" и сравниваем хеш её буфера с hb->prev_root_hash_1.
+        bool can_validate(const REF_getter<MsgData::HeartBeatREQ>& hb);
         bool on_GetHashedDataREQ(const bcEvent::GetHashedDataREQ* e);
         bool on_GetHashedDataRSP(const bcEvent::GetHashedDataRSP* e);
         // env — конверт NodeMsgREQ со стек-кадром вызывающего: нужен для улики
@@ -148,6 +153,8 @@ namespace Node
 
         bool GetTxRSP(const MsgData::GetTxRSP* r, const NODE_id & src_node, const route_t& route);
         bool PushOfferREQ(const MsgData::PushOfferREQ* r, const NODE_id & src_node, const route_t& route);
+        bool TxCollectionREQ(const MsgData::TxCollection* r, const NODE_id & src_node, const route_t& route);
+        bool ValidateBlockCERT(const MsgData::ValidateBlockCERT* r, const NODE_id & src_node, const route_t& route);
         bool PushOfferRSP(const MsgData::PushOfferRSP* r, const NODE_id & src_node, const route_t& route);
         bool PushOfferCERT(const MsgData::PushOfferCERT* r, const NODE_id & src_node, const route_t& route);
         bool ValidateBlockRSP(const MsgData::ValidateBlockRSP* r, const NODE_id & src_node, const route_t& route);
@@ -177,7 +184,7 @@ namespace Node
         struct block_leader
         {
             bool quorum_block_start=false;
-            std::set<THASH_id> sent_tx;
+            // std::set<THASH_id> sent_tx;
 
             REF_getter<MsgData::HeartBeatREQ> hb_0=nullptr;
             REF_getter<MsgData::BlockStartCERT> blockStartCERT = nullptr;
@@ -223,13 +230,26 @@ namespace Node
         // void sync_watchdog_stop();
 
         std::map<std::pair<THASH_id,int>,block_leader> l_blocks;
+        // Состояние, привязанное к конкретному hb (ключ — hb_hash).
+        // Сюда постепенно переносим всё из l_blocks.
+        struct hb_state_t {
+            bool replied_blockstart=false;   // ответили RSP на этот BlockStartREQ
+            bool replied_offer=false;        // ответили PushOfferRSP на оффер этого hb
+            bool executed=false;             // уже исполнили оффер этого hb
+            bool head_cert_sent= false;     // послали прев блок серт перед хб
+        };
+        std::map<THASH_id, hb_state_t> hb_blocks;
+        // Head-серты от других нод: по отправителю, для выбора максимальной высоты.
+        std::map<NODE_id, REF_getter<MsgData::ValidateBlockCERT> > head_certs;
+        // Серт-цель текущего синка: по нему фиксируем prev_block после сходимости.
+        REF_getter<MsgData::ValidateBlockCERT> sync_target;
+        void ALARM_SYNC_REQUIRED();
         std::map<NODE_id,std::map<int64_t,std::set<int64_t> > > filter_NodeMsgREQ;
         /// anti-replay для syncGetGranulesREQ: последний принятый current_time (mks) на узел
         std::map<NODE_id,int64_t> last_sync_req_time;
         std::map<THASH_id, REF_getter<MsgData::TX> >  transaction_pool;
         // tx, уже отданные в GetTxRSP: до конца блока не отдаём повторно.
         // Чистится при применении блока (или страховочным алармом).
-        std::set<THASH_id> tx_sent;
 
         // ── кеш данных (data plane): hash -> REF<MsgData::Base> ──────────
         // Диффы, att_data, список tx: контентно-адресуемы хешами из blockInfo.
@@ -348,7 +368,7 @@ namespace Node
 
 
         std::vector<REF_getter<MsgData::TX>>  collectTx();
-        THASH_id execute_block(b_params &b,  const REF_getter<MsgData::HeartBeatREQ> &lc, MsgData::PushOfferREQ* txs);
+        THASH_id execute_block(b_params &b,  const REF_getter<MsgData::HeartBeatREQ> &lc, MsgData::TxCollection* txs);
         /// Детерминированный слэш: проверить эвиденс двойной подписи и сжечь стейк.
 
 

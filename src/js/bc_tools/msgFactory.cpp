@@ -36,6 +36,7 @@
 #include "md/md_BlockStatusREQ.h"
 #include "md/md_BlockDiffValidateREQ.h"
 #include "md/md_PushOffer.h"
+#include "md/md_TxCollection.h"
 #include "md/md_BlockStart.h"
 
 
@@ -81,6 +82,7 @@ MsgFactory::MsgFactory()
     registerMsg(msgid::BlockStartRSP, MsgData::BlockStartRSP::construct);
     registerMsg(msgid::BlockStartCERT, MsgData::BlockStartCERT::construct);
     registerMsg(msgid::PushOfferREQ, MsgData::PushOfferREQ::construct);
+    registerMsg(msgid::TxCollection, MsgData::TxCollection::construct);
     registerMsg(msgid::PushOfferRSP, MsgData::PushOfferRSP::construct);
     registerMsg(msgid::PushOfferCERT, MsgData::PushOfferCERT::construct);
 }

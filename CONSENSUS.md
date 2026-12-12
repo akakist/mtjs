@@ -1,185 +1,398 @@
 # CONSENSUS.md — MTJS consensus
 
-> **Living document.** When the scheme changes, this changes too. It describes what
-> actually runs in the `new_consensus` branch, not the old subblock model.
+Status: the model below is the target protocol for branch `new_consensus`.
+Sections marked *(in progress)* are specified but not fully implemented yet.
 
 ## 1. Idea
 
-**One offer = one block.**
-
-- The committee executes the offer and produces the new state.
-- Everyone else does not execute: they apply the diffs (attachment) and verify the root.
-- The leader only proposes the offer and collects certificates.
-- **Finality is collected by the nodes themselves**: each node broadcasts its own
-  signature over `BlockInfo` and aggregates the quorum locally. After the offer
-  certificate the leader is out of the finality path.
+One offer = one block. A round has exactly one leader, one heartbeat (hb),
+one offer and one block. Block completion is **not tied to the slot**: votes
+accumulate per `BlockInfo` and the block commits whenever a stake quorum is
+reached, even after the round has changed.
 
 ## 2. Terms
 
-- **Epoch** — block number. Grows by one with every accepted block.
-- **Round** — an attempt to build a block on the same base:
-  `round = (now − previous block timestamp) / ROUND_DURATION`, `ROUND_DURATION = 5s`.
-  A new round means starting over from the same `prev_root`.
-- **Base (`prev_root`)** — the state root the block is built on.
-- **Committee** — deterministic node set for the epoch (see §3).
-- **Leader** — `committee_vne[round % n]`. In normal operation round = 0, so the
-  leader is stable; rotation kicks in only when block production stalls.
-- **Fold** — recomputing the root from the tree (`proceed_merkle_on_transaction_pool_hashers`).
+- **slot / round** — a leader's turn to propose a block. Round number is
+  derived from wall clock: `(now - prev_block_timestamp) / ROUND_DURATION`.
+- **base** — state root the block is built on (`hb.prev_root_hash_1`).
+- **hb** — `HeartBeatREQ`: the leader's proposal of a round. Contains base,
+  epoch, round, leader. Identified by `hb_hash`.
+- **TxCollection** — the set of transaction bodies for a round, identified
+  by its content hash. It carries no round binding: it is pure content.
+- **offer** — the leader's proposal of a block: references `hb` and the tx
+  collection. Identified by `offer_hash`.
+- **BlockInfo** — the result of executing an offer: base, new root,
+  `att_hash`, `offer_hash`, `hb`. Identified by its own hash.
+- **certificate** — a quorum of signatures over one object.
+- **pending** — a block we have already executed/applied but not committed.
 
 ## 3. Committee and leader
 
-The committee is derived from state, deterministically:
+The committee is derived deterministically from state: nodes with
+`enabled && active && stake >= minstake`, ordered by
+`blake2b(node_id + prev_root)`; the first
+`validator_count = live * validator_count_percent / 100` are members.
+The leader of round `r` is `committee[r % n]`.
 
-1. filter: `enabled && active && stake >= minstake`;
-2. pseudo-random order: `blake2b(node_id + prev_root)` (the round is **not** part of
-   the salt — otherwise the membership, not just the order, would change every round);
-3. the first `validator_count = live * validator_count_percent / 100` entries form the committee.
+The leader is **only the proposer**. Whether a node signs anything is
+decided locally (see §8). Whether a round is legitimate is proven by the
+`BlockStartCERT` (§6), not by a node's local committee view: a node that has
+not committed may compute a different committee and must not use that as an
+acceptance criterion.
 
-Leader — `committee_vne[round % n]`. Since `round` advances with the clock, a dead
-leader blocks at most one round: the next `TIMER_BLOCK_START` tick calls
-`getMetaFull()` again and picks a new leader.
-
-## 4. Flow
+## 4. Round flow
 
 ```
-leader:
-  BlockStartREQ (hb: epoch, round, prev_root) ──► all nodes
-        ◄── BlockStartRSP (signature over hb_hash) — from nodes whose prev_root matches
-  [ 67% of signatures ] ──► BlockStartCERT
-
-  PushOfferREQ (tx bodies + BlockStartCERT) ──► committee
-        ◄── PushOfferRSP
-  [ 67% ] ──► PushOfferCERT  (built ONCE, no upgrades)
-  PushOfferCERT ──► all nodes
-
-all nodes:
-  committee: executes the offer → BlockInfo → BlockDiffValidateREQ (attachment) + ValidateBlockRSP
-  non-committee: applies the attachment using the cert → ValidateBlockRSP for the same BlockInfo
-
-each node:
-  accumulates ValidateBlockRSP → quorum_committe and quorum_all
-  once quorum_all > 67% → applies the block and commits the state
+1. leader: hb {prev_root, epoch, round, leader}      -> BlockStartREQ (all)
+2. window: nodes answer BlockStartRSP and push their txs (GetTxRSP)
+3. leader: quorum of RSP -> BlockStartCERT           -> all nodes
+4. leader: collects tx set -> TxCollection           -> validators only
+5. leader: PushOffer {blockStartCERT_hash, txs_hash} -> all nodes
+6. nodes with the bodies and a valid base             -> PushOfferRSP
+7. leader: quorum of RSP -> PushOfferCERT            -> all nodes
+8. execution (only after PushOfferCERT, once per hb)
+9. ValidateBlockRSP votes; quorum of votes -> commit
 ```
+
+Notes:
+
+- The tx collection window **is** the BlockStart phase, therefore the tx set
+  cannot be committed to in the hb; the offer references the collection.
+- `BlockStartCERT` is broadcast to all nodes, not carried inside the offer.
+- `PushOffer` is broadcast to all nodes; the bodies go only to validators.
+- A node replies `PushOfferRSP` when it has both the offer and the
+  TxCollection, whichever arrives last. The reply is idempotent.
+- A certificate with an empty signature set is not a certificate: it must not
+  be hashed, broadcast or accepted.
 
 ## 5. Objects
 
-### BlockInfo — signed by every node
+### HeartBeatREQ
+`prev_root_hash_1`, `new_epoch`, `block_timestamp`, `round`, `leader`.
+Immutable, cached by `hb_hash`. Every received hb is cached, regardless of
+whether we decide to sign it.
 
-| Field | Meaning |
-|---|---|
-| `new_root_hash1` | root after execution |
-| `att_data_hash` | attachment (diffs) hash |
-| `offer_hash` | offer (tx set) hash |
-| `offer_cert_hash` | hash of `PushOfferCERT` — pins **who** signed the offer (rewards, slashing) |
-| `prev_root` | base the block is built on |
-| `heart_beat` | epoch, round, `block_timestamp`, leader |
+### BlockStartCERT
+Aggregate signature over `hb_hash`. Broadcast to all nodes.
 
-### Three certificates
+### PushOfferREQ
+`blockStartCERT_hash`, `txs_hash`. References only; bodies live in
+`TxCollection`.
 
-| Cert | Signs | Proves |
-|---|---|---|
-| `BlockStartCERT` | `hb_hash` | epoch E starts on root R |
-| `PushOfferCERT` | `offer_hash` | the offer is canonical (once, no upgrades) |
-| `ValidateBlockCERT` | `blockInfo` | the block was accepted by a quorum, root = `new_root_hash1` |
+### TxCollection
+Transaction bodies. Cached by content hash, verified by recomputing the
+merkle root over tx hashes.
 
-`ValidateBlockCERT` is self-contained: it embeds `BlockInfo` with `hb`, so epoch, base,
-result and signatures live in one object.
+### PushOfferCERT
+Signature over `offer_hash`. Its quorum form means "the committee has the
+bodies and is ready to execute".
+
+### BlockInfo
+`new_root`, `att_data_hash`, `offer_hash`, `heart_beat`, `offer_cert_hash`.
+Signed by every node that validates it. Self-contained: it carries the base
+(`heart_beat.prev_root_hash_1`), so a vote can be checked without the offer.
 
 ## 6. Quorums
 
-- **`quorum_committe`** — 67% of committee stake.
-- **`quorum_all`** — 67% of **all** nodes stake. This is the finality threshold.
+- **BlockStartCERT** — quorum of BlockStartRSP over `hb_hash`. Proves the
+  round is legitimate.
+- **PushOfferCERT** — quorum of PushOfferRSP. Means: "the committee has the
+  bodies and is ready to execute". Execution is allowed **only** after this
+  cert, and only once per `hb`. This is what prevents double execution.
+- **Block certificate (ValidateBlockCERT)** — quorum of ValidateBlockRSP over
+  one `BlockInfo`. This is finality of the block.
 
-Stakes are taken from the verifying node state. Because signatures are real and honest
-nodes sign only one block per height, any two passing quorums must intersect — two
-different final blocks at the same height are impossible.
+Quorum is 67% of stake. A quorum requires a non-empty signer set: an empty
+set can never form a quorum (and must never be hashed or broadcast).
 
 ## 7. Determinism — the core rules
 
-Execution must be a pure function of `(state at prev_root, offer, hb)`.
+- Execution is a pure function of (state at base, offer, hb).
+- The state batch (`db_to_save`) belongs to one block: it is cleared at the
+  start of a round's execution and after a successful commit only; base and
+  state checks use a local throwaway buffer.
+- The pending block keeps its **own** batch, so a later execution does not
+  destroy an uncommitted result.
+- Before execution the tree is folded and compared with the base; on
+  mismatch the root granule is reloaded.
+- Before `write_granules_batch` the presence of the `""` root granule is
+  verified and its hash compared with the block's `new_root`.
+- The in-memory tree is kept after commit when its fold matches the
+  committed root; it is reloaded only when it does not.
 
-1. **`db_to_save_Z` is cleared** before execution; otherwise diffs depend on node history.
-2. **Base check**: fold the tree and compare with `prev_root`. On mismatch, reload the
-   root granule `""` (its hash is verified against `prev_root`). If that still fails —
-   **do not execute**, go to sync.
-3. **Nothing local leaks into execution**: `prev_block->node_validators` is not used.
-   Rewards and activity are derived from the deterministic committee / the offer cert.
-4. **One execution per `(prev_root, round)`**: `processed` flag; a repeated
-   `PushOfferCERT` never re-executes the block.
-5. **Every validator broadcasts the attachment** (per-node dedup by hash) — losing one
-   message must not block the others.
-6. **A missing attachment is not an error**: skip and wait, data will arrive from other
-   validators.
+## 8. Signing rules
 
-## 8. Rewards
-
-Source is the **offer certificate**, not the committee at large:
-
-```
-pay = { signers of PushOfferCERT } ∩ committee
-shares — pro-rata by stake from state
-```
-
-The cert is pinned by `BlockInfo.offer_cert_hash`, so the set is identical on every node.
-If `pay` is empty — fall back to the committee with a log line.
-
-## 9. Vote admission (protocol-level ACL)
-
-The broadcast tree includes **all** nodes, including new and small ones: they must keep
-receiving messages and stay in the loop.
-
-The filter lives in exactly one place, `add_accepted`:
+A node signs an object only if it can validate it against its **effective
+base**:
 
 ```
-if signer stake (from state) < minstake → the signature is NOT included in the cert
+effective_base  <=> pending.valid ? pending.new_root : hash(granule(""))
+
+can_validate(hb) <=> effective_base == hb.prev_root_hash_1
+                     && hb.new_epoch == epoch_current() + 1
+                     (empty base == genesis: valid only if we have no prev_block)
+
+idle()           <=> no progress for IDLE_TIMEOUT (10 s)
+
+sign(hb)         <=> can_validate(hb) && idle()
 ```
 
-Hence an unknown node has stake 0 and never enters a cert; spam registrations buy neither
-weight nor a slot in a cert. Real stake is required to matter.
+- `idle` is updated only on substantial progress: moving to the next tx,
+  after applying diffs, after commit. Not inside a single tx.
+- Nothing is signed twice: state per `hb_hash` (`hb_blocks`).
+- **Double-sign protection**: a small lock `signed_base[prev_root] -> hb_hash`
+  forbids signing two different hbs for the same base. Check and update must
+  be in one critical section.
+- Data is accepted and cached **without verification**; signatures are
+  verified once, when assembling the quorum for a winning `BlockInfo`.
 
-## 10. Catch-up
+## 9. Vote admission
 
-`ValidateBlockCERT` is sufficient: it embeds `BlockInfo` with `hb`.
+`ValidateBlockRSP` is a **proposal**, not a proof. A node accepts it if:
 
-1. Obtain the cert (from a peer or from a broadcast).
-2. Verify it against the **own** state: signatures of all signers plus quorum over known
-   stakes (`verify_block_cert`).
-3. If the epoch is higher — fetch the state (granules) for `new_root_hash1`.
-4. Fold the copied state and compare with `new_root_hash1` from the cert.
-5. Match — step accepted; mismatch — another peer or a full sync.
+1. `blockInfo` and `heart_beat` are present;
+2. the signer is a known node;
+3. the signature over the `BlockInfo` hash verifies;
+4. it is not a duplicate of `(blockInfo_hash, validator)`.
 
-Limitation: if the cert contains a signer unknown to the node old state, the aggregate
-cannot be verified. Options: a node registry with its root committed in the signed block,
-or the rule "unknown = weight 0".
+Nothing else is checked at admission: no epoch check, no base check, no
+requirement to have the offer or its certificate. Otherwise a node that is
+behind would reject every vote, never assemble a quorum, and could never
+catch up.
 
-`GetPrevBlockREQ/RSP` already exists, but **nothing initiates the request** yet, so
-catch-up does not start automatically.
+Votes accumulate by `blockInfo_hash`, independent of the local round.
 
-## 11. Slashing (planned)
+## 10. Block completion and committing a foreign certificate
 
-Evidence — two different signatures by the same node at the same height:
+A node may receive a certificate it did not sign. That is normal: the
+certificate is verified against our own state (signers known, aggregate over
+their public keys, stake over quorum). Our signature is not required.
 
-- two different `BlockInfo` (block equivocation),
-- two different `hb` (round equivocation),
-- two different `offer_hash` (offer equivocation).
+Decision rule on a certificate for `BlockInfo` `W`:
 
-Punishment — an operation in the next block based on the previous block evidence.
-Not implemented yet: safety relies on the 2/3 threshold and on honest nodes never signing
-two blocks at the same height.
+```
+a) our effective_base == W.new_root       -> local commit (we are already there)
+b) our effective_base == W.prev_root      -> apply att, then commit
+c) W.epoch >  our epoch                   -> catch up to W.new_root
+d) W.epoch <= our epoch                   -> stale certificate, ignore
+e) W.epoch == our epoch + 1 and base
+   is neither of ours                      -> FORK SUSPECT, log, do not move
+```
 
-## 12. Storage
+Case (a) is the common one after "did not manage to commit in time": the
+block is executed in memory, the certificate arrives, and the only remaining
+action is to write the pending batch and set `prev_block`.
 
-- State — the merkle tree (granules).
-- Certs and `BlockInfo` — **side data**, never inside the tree: otherwise execution would
-  depend on them again and roots would diverge.
-- Keyed by object hash; plus an `epoch → {blockstart, offer, blockinfo}` index.
-- Retention — at least the slashing window.
+## 11. Catch-up
 
-## 13. Known limitations
+Catch-up is triggered **only** by a block certificate (a quorum of votes),
+never by an `hb` or a single vote. The conditions are checked in this order:
 
-- Catch-up is not automated (no request initiator yet).
-- Slashing is not implemented.
-- The round is derived from the local clock: with large clock skew nodes may disagree on
-  who the leader is.
-- The node registry root (`nodes_root`) is not in the block — hence the catch-up
-  limitation with unknown signers.
+1. `pending.new_root == W.new_root` -> local commit, no network;
+2. `W.prev_root == our base` -> normal path, not a catch-up;
+3. `W.epoch <= our epoch` -> ignore;
+4. `W.epoch == our epoch + 1` -> race, not a lag: wait for our commit or the
+   next certificate;
+5. otherwise -> real lag: adopt the state at `W.new_root`.
+
+Adoption does not use attachments and does not depend on the leader:
+
+- if our state already matches `W.new_root`, commit locally;
+- otherwise walk the merkle tree from the root, requesting missing granules
+  by id from any peer, verifying every granule by `hash(content) == id`, and
+  finally fold the tree and compare it with `W.new_root`.
+
+After a successful catch-up the per-round accumulators are dropped, so stale
+objects cannot win a later quorum.
+
+`sync_in_progress` is only a re-entry filter ("a sync request is in flight"),
+not a node mode: it does not disable handlers.
+
+## 12. Data cache
+
+- All signed/immutable objects live in the data cache keyed by content hash:
+  they are never overwritten and never cleared on commit.
+- Mutable per-round accumulators are keyed by the hash from the message
+  (`hb_hash`, `offer_hash`, `blockInfo_hash`), never by `(prev_root, round)`:
+  the latter drifts with the wall clock and with our own commit.
+- Eviction: by base change (everything whose `prev_root` is older than the
+  current base) plus a TTL for unreferenced objects.
+
+## 13. Double offers / slashing (planned)
+
+The protocol does **not** prevent a leader from producing two offers on one
+hb; the tx set is fixed after the hb, so this is unavoidable. It is
+detectable:
+
+- two different `PushOfferCERT`s for one `hb` (both signed by the leader),
+- two different `BlockInfo`s for one base.
+
+Nodes accept only one offer per hb; the second is stored as evidence.
+Slashing itself is not implemented.
+
+## 14. Storage
+
+- State is stored in RocksDB granules; the root granule has key `""`.
+- Block records and certificates are side data, never part of the merkle
+  state.
+- `last_block` stores the last committed block certificate; on startup the
+  hash of the `""` granule is compared with its `new_root`.
+
+## 15. Node set state (stake_root)
+
+Everything about validators — who they are, their stake, whether they are
+enabled and active — is consensus data, not application state. It must be
+readable at any height where a certificate has to be verified, so it cannot
+depend on state compaction.
+
+A `NodeSet` is a single immutable granule:
+
+```
+NodeSet { map<NODE_id, { stake, enabled, active }> }
+stake_root = hash(NodeSet)
+```
+
+- every change of a stake or of the flags creates a **new** granule; old ones
+  are never rewritten (a TTL may drop them later, e.g. after a year);
+- the `hb` carries `stake_root` (32 bytes); it changes only when the node set
+  changes, so the hb stays stable across rounds;
+- a certificate reaches it through its `hb`, so verification of any
+  certificate needs no historical state: `cert -> BlockInfo -> hb ->
+  stake_root -> NodeSet -> stakes -> quorum`;
+- the object carries `enabled` and `active`, otherwise the committee cannot
+  be reproduced from `stake_root` alone.
+
+The object is built from `BlockMetaFull` (`mf`), which already derives the
+node list and stakes from state. After executing a block the node
+materialises the `NodeSet` and writes it **only if a granule with that hash
+does not exist yet** (content-addressed deduplication). The reference is
+published in the next `hb`, never before the granule is written.
+
+Nodes themselves remain part of the merkle state for now; `NodeSet` is an
+additional, immutable record of "who could sign at this height".
+
+## 16. Certificate chain
+
+The protocol keeps two hash-linked chains:
+
+```
+state roots:  R0 -> R1 -> R2 -> ...
+certificates: C0 -> C1 -> C2 -> ...
+```
+
+- `cert_n` contains a `BlockInfo` with `prev_root = R_{n-1}` and
+  `new_root = R_n` — the link to the state chain;
+- the `hb` inside that `BlockInfo` carries `head_cert_hash = hash(cert_{n-1})`
+  — the link to the certificate chain;
+- and `stake_root`, which fixes the validator set of that height.
+
+Together these make a certificate self-describing: it says which state it
+extends, which certificate it follows and which set of validators could have
+signed it. A stale leader cannot silently build a round on an old state, and
+two conflicting certificates at one height are immediately provable
+(slashing evidence).
+
+## 17. Head certificate transport
+
+The hb carries only a reference, never the certificate itself:
+
+- `HeartBeatREQ.head_cert_hash` — the leader's head at the moment it created
+  the hb (32 bytes);
+- the certificate is broadcast **once per head change**, cached by its hash
+  **without verification** (like any other signed object);
+- receivers that are behind swallow it into the cache and use it later; no
+  `GetPrevBlock` exchange is required;
+- comparison is by epoch:
+  - `cert.epoch > ours` -> we are behind: start a sync to `cert.new_root`;
+  - `cert.epoch == ours` -> nothing to do;
+  - `cert.epoch < ours` -> the sender is behind: broadcast our own head
+    certificate (it overrides the stale one).
+
+Head certificates are collected per sender, and a short debounce alarm picks
+the highest verified epoch (random among equals) before starting the sync.
+
+## 18. Sync on hb
+
+Because the head certificate already identifies the target root, the catch-up
+does not request a block:
+
+```
+ALARM_SYNC_REQUIRED:
+    verify every collected head cert against our own state
+    pick max epoch (random among equals)
+    if epoch > ours:
+        sync_target = cert
+        syncGetGranulesREQ(since) to one of its signers
+```
+
+When the folded root matches `sync_target.new_root`, the node adopts it:
+`prev_block = sync_target`, per-round accumulators are dropped.
+
+## 19. Slashing evidence (planned)
+
+A certificate is an aggregate: it proves "a quorum signed W", but individual
+signatures cannot be extracted from it. Slashing therefore cannot be built
+from certificates; it is built from the **individual signed votes**, which
+every validator broadcasts and every node already accepts.
+
+Three provable violations:
+
+1. **Double vote** — two `ValidateBlockRSP` from the same validator for the
+   same `(prev_root, epoch)` but different `blockInfo_hash`, both signatures
+   valid.
+2. **Double offer** — two `PushOfferCERT`s for one `hb` (the leader's own
+   signature is on both).
+3. **Double hb** — two `hb`s for one `(prev_root, round)` with different
+   content, both signed by the same leader.
+
+Evidence is a pair of signed objects. It is kept as side data (never in the
+merkle state) and applied as an operation in a later block: the state
+verifies both signatures, checks that the two objects conflict, and applies
+the penalty. Slashing itself is not implemented yet; the evidence format is.
+
+## 20. Trade-offs and open questions
+
+Deliberate compromises, stated openly:
+
+1. **`NodeSet` is one granule.** At ~1000 nodes this is 40–160 KB rewritten
+   on every stake change. Chosen for simplicity; a merkle subtree would fix
+   it later without changing the protocol (the reference stays a hash).
+2. **TTL for old `NodeSet`s** introduces weak subjectivity: certificates
+   older than the retention window are no longer independently verifiable.
+   "Verifiable forever" is not true; "verifiable within retention" is.
+3. **Slashing is not implemented** (§19). Equivocation is provable, not yet
+   punished.
+4. **JS execution determinism** is verified empirically (matching inner
+   merkle hashes across nodes), not proven. GC, wall clock, iteration order
+   and numeric behaviour all need a written argument.
+5. **`pending` is not persisted.** A node that executed but did not commit
+   re-executes after a restart. Accepted cost.
+6. **Two certificates at one height** are detected (`FORK SUSPECT`) but only
+   logged: the response is evidence collection (§19), not yet a protocol
+   action.
+7. **67% quorum** follows common practice; the choice is not argued in this
+   document.
+
+Open questions:
+
+- should `stake_root` also cover the `minstake` parameter and the committee
+  size, so that committee derivation is fully reproducible from a
+  certificate?
+- how long should `NodeSet` retention be, and does it need to differ from
+  state compaction?
+- does the head certificate need to be signed by the leader separately, or is
+  the quorum signature enough?
+
+## 21. Known limitations
+
+- head certificate broadcast is not implemented yet (reception is ready);
+- slashing evidence format is specified (§19) but nothing is collected yet;
+- `NodeSet` / `stake_root` is specified but not implemented;
+- migrating `l_blocks` to `hb_blocks` is in progress; votes still accumulate
+  in the local `(prev_root, round)` bucket;
+- `pending` (executed but uncommitted block) is not persisted separately yet;
+- `hb_blocks` and TxCollections are not evicted yet (no TTL);
+- merkle catch-up (granule serving by id) is not implemented;
+- slashing is not implemented;
+- the tx alarm (max block size, hard deadline, reset on accepted tx) is not
+  implemented.

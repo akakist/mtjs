@@ -41,6 +41,7 @@ namespace bcEventEnum
     const EVENT_id StreamBlock(ghash("@g_StreamBlock"));
     const EVENT_id HeartBeatREQ(ghash("@g_HeartBeatREQ"));
     const EVENT_id GetPrevBlockREQ(ghash("@g_GetPrevBlockREQ"));
+    const EVENT_id SyncRequired(ghash("@g_SyncRequired"));
     const EVENT_id GetPrevBlockRSP(ghash("@g_GetPrevBlockRSP"));
     const EVENT_id GetHashedDataREQ(ghash("@g_GetHashedDataREQ"));
     const EVENT_id GetHashedDataRSP(ghash("@g_GetHashedDataRSP"));
@@ -443,6 +444,21 @@ namespace bcEvent
     // прямой push tx на лидера (пересылка по сети, PACKED)
     // Запрос предыдущего блока по хешу: нужен, чтобы отставшая нода
     // проверила цепочку и запросила синк.
+    // Нода заявляет: «моя голова выше твоей, вот серт» — используется как
+    // head-серт при обнаружении устаревшего hb и при старте/расхождении эпох.
+    class SyncRequired : public Event::Base
+    {
+    public:
+        static Base *construct(const route_t &r) { return new SyncRequired(r); }
+        SyncRequired(const REF_getter<MsgData::ValidateBlockCERT> &_cert, const route_t &r)
+            : Base(bcEventEnum::SyncRequired, r), cert(_cert) {}
+        REF_getter<MsgData::ValidateBlockCERT> cert;
+        SyncRequired(const route_t &r)
+            : Base(bcEventEnum::SyncRequired, r) {}
+        void unpack(inBuffer &o) { o>>cert; }
+        void pack(outBuffer &o) const { o<<cert; }
+    };
+
     class GetPrevBlockREQ : public Event::Base
     {
     public:

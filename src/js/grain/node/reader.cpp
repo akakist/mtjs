@@ -69,7 +69,7 @@ bool Node::Service::ClientMsg(const bcEvent::ClientMsg *e)
     b->unpack(in);
     auto hash = b->getHash();
     // SYNCING: пока нода синкается — Get*REQ → 503 (CallView/GetGranule/Scan — не 503)
-    if (sync_in_progress && is_syncing_state_req(p)) {
+    if (false && is_syncing_state_req(p)) {   // режим синка убран: 503 больше не отдаём
         auto rsp = make_syncing_rsp(p);
         if (rsp.valid()) {
             auto* rs = dynamic_cast<rsp_status*>(rsp.get());

@@ -10,28 +10,25 @@ namespace MsgData
         PushOfferREQ():Base(msgid::PushOfferREQ){}
         static Base* construct() { return new PushOfferREQ();}
 
-        REF_getter<MsgData::BlockStartCERT> blockStartCERT;
-        std::vector<REF_getter<MsgData::TX> > transaction_bodies;
+        THASH_id blockStartCERT_hash;   // ссылка на BlockStartCERT в кеше
+        THASH_id txs_hash;   // на проводе: ссылка на TxCollection
         void update(Blake2bHasher& h) const
         {
-            blockStartCERT->update(h);
-            for(auto& z: transaction_bodies)
-            {
-                h.update(z->tx_body);
-            }
+            h.update(blockStartCERT_hash.container);
+            h.update(txs_hash.container);
         }
 
         void pack(outBuffer& b) const final
         {
             Base::pack(b);
-            b << blockStartCERT;
-            b << transaction_bodies;
+            b << blockStartCERT_hash;
+            b << txs_hash;
         }
         void unpack(inBuffer& b) final
         {
             Base::unpack(b);
-            b >> blockStartCERT;
-            b >> transaction_bodies;
+            b >> blockStartCERT_hash;
+            b >> txs_hash;
         }
 
     };

@@ -193,9 +193,16 @@ bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
             // Слияние по дельте не сошлось: у клиента нет части старых ячеек,
             // а сервер по фильтру >since их уже не отдаст. Следующий запрос — с since=0.
             // sync_in_progress остаётся true: дерево неполное, нужен повтор.
-            logNode("sync: root hash not matched %s %s (next request: full resync)",
+            logNode("sync: root hash not matched %s %s -> local heal (no retry)",
                     m->root_hash.str().c_str(),roothash.str().c_str());
-            sync_full=true;
+            // Не ждём вотчдог: локально возвращаемся к закоммиченному состоянию
+            // и спокойно работаем дальше. Сеть не трогаем — иначе получается петля.
+            sync_in_progress=false;
+            sync_full=false;
+            sync_fresh_root=false;
+            l_blocks.clear();
+            block_meta.clear();
+            root=getRoot(db_state.get(),prev_block);
             return true;
         }
 
@@ -243,6 +250,17 @@ bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
             logNode("sync: done epoch=%lld root=%s",
                     (long long)prev_block->blockInfo->heart_beat->new_epoch,
                     prev_root_hash_Z().str().c_str());
+        }
+        else if(sync_target.valid() && sync_target->blockInfo.valid()
+                && sync_target->blockInfo->new_root_hash1 == roothash)
+        {
+            // Синк по head-серту: корень сошёлся -> фиксируем этот блок.
+            prev_block = sync_target;
+            sync_target = nullptr;
+            l_blocks.clear();
+            block_meta.clear();
+            logNode("sync: done, prev_block adopted from head cert epoch=%lld",
+                    (long long)prev_block->blockInfo->heart_beat->new_epoch);
         }
         else
         {

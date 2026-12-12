@@ -59,6 +59,7 @@ const char *msgName(int id)
     case msgid::BlockStartRSP: return "BlockStartRSP";
     case msgid::PushOfferCERT: return "PushOfferCERT";
     case msgid::PushOfferREQ: return "PushOfferREQ";
+    case msgid::TxCollection: return "TxCollection";
     case msgid::PushOfferRSP: return "PushOfferRSP";
     default:
         return "unknown";

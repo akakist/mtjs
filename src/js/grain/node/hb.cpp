@@ -6,22 +6,23 @@ bool Node::Service::BlockStartCERT(const MsgData::BlockStartCERT *r, const NODE_
 {
     if(!verify_blockStartCERT(r))    
     {
-        logNode("if(!verify_blockStartCERT(r))");
+        logNode("if(!verify_blockStartCERT(r))!!!!!!!!!!!!!!!!!!!!!!!!!!!");
         return true;
     }
-    auto mf=getMetaFull();
-    auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
+    data_cache_add(r->getHash(),r);
+    // auto mf=getMetaFull();
+    // auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
     
-    if(!bt.blockStartCERT.valid())
-    {
-        bt.blockStartCERT=r;
-    }
-    /// Если серт обновился, нод прибавилось, с тем же самым hb, то заменяем
-    if(bt.blockStartCERT->hb_hash==r->hb_hash)
-    {
-        bt.blockStartCERT=r;
-        DBG(logNode("set blockStartCERT %s",r->hb_hash.str().c_str()));
-    }
+    // if(!bt.blockStartCERT.valid())
+    // {
+    //     bt.blockStartCERT=r;
+    // }
+    // /// Если серт обновился, нод прибавилось, с тем же самым hb, то заменяем
+    // if(bt.blockStartCERT->hb_hash==r->hb_hash)
+    // {
+    //     bt.blockStartCERT=r;
+    //     DBG(logNode("set blockStartCERT %s",r->hb_hash.str().c_str()));
+    // }
     return true;
 }
 
@@ -44,6 +45,7 @@ bool Node::Service::GetTxRSP(const MsgData::GetTxRSP *r, const NODE_id &src_node
 
 void Node::Service::ALARM_BLOCK_START_END()
 {
+        MUTEX_INSPECTOR;
         auto mf=getMetaFull();
         auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
         if(bt.quorum_block_start)
@@ -55,47 +57,73 @@ void Node::Service::ALARM_BLOCK_START_END()
             logNode("if(!bt.blockStartCERT.valid())@@@@@@@@@@@@@@@@@@@@@@@@@@@@@");
             return;
         }
+        // Проверять агрегат нельзя, пока подписей нет: BLST бросает
+        // "empty aggregate signature". Опрос из таймера приходит раньше RSP.
+        if(bt.blockStartCERT->nodes.empty())
+            return;
+        
         // for(auto& h: bt.blockStartCERT)
         {
+            MUTEX_INSPECTOR;
             std::vector<blst_cpp::PublicKey> pks;
             for(auto& n: bt.blockStartCERT->nodes)
             {
                 auto p=mf->getBlsPk(n);
                 if(!p)
-                    throw CommonError("if(!p)");
+                    { logNode("cert: unknown pk %s -> skip", n.container.c_str()); return; }
                 pks.push_back(*p);
                 stake+=mf->getPrevStake(n);
             }
             if(!bt.blockStartCERT->sig.verify(pks,bt.blockStartCERT->hb_hash.container))
-                throw CommonError("if(!h.second->sig.verify(pks,h.first.container))");
+                { logNode("cert: aggregate verify failed -> skip"); return; }
         }
-        bool quorum_all=stake*100/mf->full_stake_all > QUORUM;
+        // Кворум без подписантов невозможен: на эпохе 0 full_stake_all ещё
+        // не сформирован, и деление даёт мусор. Пустой серт нельзя ни хешировать,
+        // ни рассылать — sig.serialize() на пустом агрегате бросает.
+        bool quorum_all=(bt.blockStartCERT->nodes.size()>0)
+                      && (stake*100/mf->full_stake_all > QUORUM);
         if(quorum_all)
         {
-            broadcast_MsgEvent_via_broadcaster(bt.blockStartCERT.get(),mf->tree_all_nodes);
-        }
-        if(quorum_all)
-        {
+            MUTEX_INSPECTOR;
             DBG(logNode("if(quorum_all)"));
             bt.quorum_block_start=true;
+
+            
+            broadcast_MsgEvent_via_broadcaster(bt.blockStartCERT.get(),mf->tree_all_nodes);
+
+            
+            REF_getter<MsgData::TxCollection> txcoll=new MsgData::TxCollection;
+            txcoll->txs=collectTx();
+            broadcast_MsgEvent_via_broadcaster(txcoll.get(),mf->tree_committe);
+            data_cache_add(txcoll->getHash(),txcoll.get());
+
             REF_getter<MsgData::PushOfferREQ> offer=new MsgData::PushOfferREQ;
-            offer->blockStartCERT=bt.blockStartCERT;   // хеш оффера уникален за счёт hb раунда (важно для пустого)
-            auto txs=collectTx();
-            for(auto& t: txs)
-            {
-                if(!tx_sent.count(t->getHash()))
-                {
-                    offer->transaction_bodies.push_back(t);
-                    tx_sent.insert(t->getHash());
-                }
-            }
-            auto oh=offer->getHash();
-            data_cache_add(oh, offer.get());
-            broadcast_MsgEvent_via_broadcaster(offer.get(), mf->tree_committe);
+            offer->blockStartCERT_hash=bt.blockStartCERT->getHash();   // ссылка; сам серт разослан всем
+            offer->txs_hash=txcoll->getHash();
+            broadcast_MsgEvent_via_broadcaster(offer.get(),mf->tree_all_nodes);
+            data_cache_add(offer->getHash(),offer.get());
+            
             if(bt.pushOfferCERT.valid())
                 throw CommonError("if(bt.pushOfferCERT.valid())");
             bt.pushOfferCERT = new MsgData::PushOfferCERT;
-            bt.pushOfferCERT->offer_hash=oh;
+            bt.pushOfferCERT->offer_hash=offer->getHash();
+
+            // Раньше здесь был фильтр tx_sent (наследие субблоков): он не давал
+            // положить tx в оффер повторно. Теперь «один оффер = один блок»:
+            // неудачный раунд выбрасывается целиком, а его tx должны попасть в
+            // следующий оффер, иначе они «сгорают» до коммита.
+            // offer->txs_hash=THASH_id();
+            
+            // Тела транзакций рассылаем отдельным объектом и только комитету:
+            // оффер со временем будет нести лишь txs_hash.
+            {
+            MUTEX_INSPECTOR;
+            
+                logNode("TxCollection broadcast: txs=%zu hash=%s",
+                        txcoll->txs.size(), txcoll->getHash().str().c_str());
+            }
+            
+            
 
         }
 
@@ -119,17 +147,53 @@ void Node::Service::TIMER_BLOCK_START()
             {
                 if(!bt.hb_0.valid())
                 {
-                    bt.hb_0=new MsgData::HeartBeatREQ(prev_root_hash_Z(),epoch_current(),iUtils->getNow(),mf->round,this_node_name);
+                    THASH_id bh;
+                    if(prev_block.valid())
+                        bh=prev_block->getHash();
+                    bt.hb_0=new MsgData::HeartBeatREQ(prev_root_hash_Z(),epoch_current(),iUtils->getNow(),mf->round,this_node_name, bh);
                 }
-
-                REF_getter<MsgData::BlockStartREQ> rq=new MsgData::BlockStartREQ();
-                rq->hb=bt.hb_0;
-                broadcast_MsgEvent_via_broadcaster(rq.get(), mf->tree_all_nodes);
+                auto hb_hash=bt.hb_0->getHash();
+                if(!hb_blocks[hb_hash].head_cert_sent)
+                {
+                    broadcast_MsgEvent_via_broadcaster(prev_block.get(),mf->tree_all_nodes);
+                    hb_blocks[hb_hash].head_cert_sent=true;
+                }
+                // Рассылаем REQ не чаще, чем раз в 200 мс: тик 50 мс нужен
+                // для сборки оффера, а не для шторма сообщений.
+                // static std::map<std::string,int64_t> last_req;
+                // auto k=this_node_name.container+"/"+prev_root_hash_Z().str()+"/"+std::to_string(mf->round);
+                // auto now=iUtils->getNow().v;
+                // bool send_req=true;
+                // {
+                //     auto it=last_req.find(k);
+                //     if(it!=last_req.end() && now-it->second < 200000) send_req=false;
+                //     else last_req[k]=now;
+                // }
+                // if(send_req)
+                {
+                    REF_getter<MsgData::BlockStartREQ> rq=new MsgData::BlockStartREQ();
+                    rq->hb=bt.hb_0;
+                    broadcast_MsgEvent_via_broadcaster(rq.get(), mf->tree_all_nodes);
+                }
                 if(!bt.blockStartCERT.valid())
                 {
                     bt.blockStartCERT=new MsgData::BlockStartCERT;
                     bt.blockStartCERT->hb_hash=bt.hb_0->getHash();
                 }
+                // Каждая нода отвечает RSP ровно один раз за раунд, поэтому
+                // после последнего RSP аларм уже не придёт. Опрашиваем сами.
+                // Есть tx — собираем оффер сразу. Нет tx — ждём половины раунда,
+                // чтобы цепочка не замирала: пустой блок всё равно обновляет
+                // эпоху в состоянии, так что корень меняется.
+                bool have_tx = transaction_pool.size() > 0;
+                bool deadline = false;
+                if(prev_block.valid())
+                {
+                    auto age=(iUtils->getNow() - prev_block->blockInfo->heart_beat->block_timestamp).v;
+                    deadline = (age % ROUND_DURATION) >= ROUND_DURATION/2;
+                }
+                if(have_tx || deadline)
+                    ALARM_BLOCK_START_END();
             }
         }
         return;
@@ -159,16 +223,21 @@ bool Node::Service::BlockStartRSP(const MsgData::BlockStartRSP* r, const NODE_id
     //     return true;
     // }
     if(!bt.blockStartCERT.valid())
-        throw CommonError("if(!bt.blockStartCERT.valid())");
+        { logNode("BlockStartRSP: no blockStartCERT -> skip"); return true; }
     auto &z =bt.blockStartCERT;
     if(r->hb_hash!=z->hb_hash)
-        throw CommonError("if(r->hb_hash!=z->hb_hash)");
+    {
+        logNode("BlockStartRSP: hb_hash mismatch (%s != %s) -> skip",
+                r->hb_hash.str().c_str(), z->hb_hash.str().c_str());
+        return true;
+    }
     if(!z->nodes.count(src_node))
     {
+        DBG(logNode("blockStartCERT: add sig from %s",src_node.container.c_str()));
         z->nodes.insert(src_node);
         z->sig.add(r->sig);
     }
-    sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_BLOCK_START_END,NULL,NULL,0.05,this));
+    // Аларм больше не нужен: сборку оффера дёргает TIMER_BLOCK_START.
     return true;
 }
 
@@ -181,53 +250,39 @@ bool Node::Service::BlockStartREQ(const MsgData::BlockStartREQ* r, const NODE_id
     }
     auto mf=getMetaFull();
     auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
-    bool trace=!!getenv("MTJS_TRACE_EVENTS");
-    if(trace)
-        logNode("[TRACE] BlockStartREQ from=%s hb_epoch=%lld hb_round=%d hb_prev=%s hb_leader=%s my_leader=%s my_epoch=%lld is_leader_sender=%d",
-                src_node.container.c_str(), (long long)r->hb->new_epoch, r->hb->round,
-                r->hb->prev_root_hash_1.str().c_str(), r->hb->leader.container.c_str(),
-                mf->leader().name.container.c_str(), (long long)epoch_current(),
-                (int)(src_node==mf->leader().name));
     // Увидели более высокую эпоху — значит мы отстали. Просим у отправителя
     // его последний ValidateBlockCERT: проверка и запуск sync произойдут в
     // обработчике GetPrevBlockRSP.
     if(r->hb->new_epoch > epoch_current())
     {
     MUTEX_INSPECTOR;
-        logNode("BlockStartREQ: behind (hb_epoch=%lld my=%lld) -> ask %s for cert",
-                (long long)r->hb->new_epoch, (long long)epoch_current(), src_node.container.c_str());
-        auto itip=mf->vne_map.find(src_node);
-        if(itip!=mf->vne_map.end())
-        {
-            
-            REF_getter<bcEvent::GetPrevBlockREQ> rq=new bcEvent::GetPrevBlockREQ(r->hb->prev_root_hash_1, ListenerBase::serviceId);
-            sendEvent(itip->second.ip, ServiceEnum::Node, rq.get());
-        }
+        /// ничего не подписываем, поскольку высота не та        
         return true;
     }
     if(src_node!=mf->leader().name)
     {
-        if(trace) logNode("[TRACE] BlockStartREQ rejected: sender is not my leader");
+        DBG(logNode("[TRACE] BlockStartREQ rejected: sender is not my leader"));
         return true;
     }
 
-    if(r->hb->prev_root_hash_1!=prev_root_hash_Z() || r->hb->new_epoch!=epoch_current())
+    if(!can_validate(r->hb))
     {
     MUTEX_INSPECTOR;
-        if(trace) logNode("[TRACE] BlockStartREQ rejected: base/epoch mismatch (hb_prev=%s my=%s hb_epoch=%lld my=%lld)",
+        DBG(logNode("[TRACE] BlockStartREQ rejected: base/epoch mismatch (hb_prev=%s my=%s hb_epoch=%lld my=%lld)",
                           r->hb->prev_root_hash_1.str().c_str(), prev_root_hash_Z().str().c_str(),
-                          (long long)r->hb->new_epoch, (long long)epoch_current());
+                          (long long)r->hb->new_epoch, (long long)epoch_current()));
         return true;
     }
     if(r->hb->leader!=mf->leader().name)
     {
-        if(trace) logNode("[TRACE] BlockStartREQ rejected: hb leader mismatch");
+        DBG(logNode("[TRACE] BlockStartREQ rejected: hb leader mismatch"));
         return true;
     }
 
     data_cache_add(r->hb->getHash(),r->hb.get());
     
-    if(!bt.blockStart_replied)
+    auto &hbs=hb_blocks[r->hb->getHash()];
+    if(!hbs.replied_blockstart)
     {
     MUTEX_INSPECTOR;
         REF_getter<MsgData::BlockStartRSP> rs=new MsgData::BlockStartRSP;
@@ -235,7 +290,7 @@ bool Node::Service::BlockStartREQ(const MsgData::BlockStartREQ* r, const NODE_id
         rs->sig.sign(my_sk_bls,rs->hb_hash.container);
 
         pass_NodeMsgRSP(rs.get(),poppedFrontRoute(route));
-        bt.blockStart_replied=true;
+        hbs.replied_blockstart=true;
     }
 
 
@@ -244,10 +299,10 @@ bool Node::Service::BlockStartREQ(const MsgData::BlockStartREQ* r, const NODE_id
     for(auto& z: transaction_pool)
     {
     MUTEX_INSPECTOR;
-        if(!bt.sent_tx.count(z.first))
+        // if(!bt.sent_tx.count(z.first))
         {
             tt->trs.push_back(z.second);
-            bt.sent_tx.insert(z.first);
+            // bt.sent_tx.insert(z.first);
         }
 
     }
@@ -304,12 +359,18 @@ bool Node::Service::verify_blockStartCERT(const REF_getter<MsgData::BlockStartCE
     MUTEX_INSPECTOR;
     i128 stake=i128(0);
     auto mf=getMetaFull();
+    // Пустой набор подписантов невалиден, и BLST на пустом агрегате бросает.
+    if(blockStartCERT->nodes.size()==0)
+        return false;
     std::vector<blst_cpp::PublicKey> pks;
     for(auto& z: blockStartCERT->nodes)
     {
         auto p=mf->getBlsPk(z);
         if(!p)
-            throw CommonError("if(!p)");\
+        {
+            logNode("verify_blockStartCERT: unknown pk %s -> invalid", z.container.c_str());
+            return false;
+        }
         pks.push_back(*p);
         stake+=mf->getPrevStake(z);
     }

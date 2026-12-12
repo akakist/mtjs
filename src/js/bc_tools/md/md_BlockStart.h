@@ -75,6 +75,7 @@ namespace MsgData
         }
         void update(Blake2bHasher &h) const final
         {
+            MUTEX_INSPECTOR;
             h.update(hb_hash.container);
             h.update(sig.serialize());
         }
@@ -114,6 +115,7 @@ namespace MsgData
         }
         void update(Blake2bHasher &h) const final
         {
+            MUTEX_INSPECTOR;
             h.update(hb_hash.container);
             h.update(sig.serialize());
             for(auto& z: nodes)

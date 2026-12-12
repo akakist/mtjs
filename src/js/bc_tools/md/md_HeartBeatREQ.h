@@ -12,8 +12,8 @@ namespace MsgData
         {
 
         }
-        HeartBeatREQ(const THASH_id& _prev_block_hash, int64_t _newepoch,  TIME_mks bs, int _round, const NODE_id& _l):Base(msgid::HeartBeatREQ),
-            prev_root_hash_1(_prev_block_hash), new_epoch(_newepoch),  block_timestamp(bs),round(_round), leader(_l)
+        HeartBeatREQ(const THASH_id& _prev_block_hash, int64_t _newepoch,  TIME_mks bs, int _round, const NODE_id& _l, const THASH_id& head_block_cert_):Base(msgid::HeartBeatREQ),
+            prev_root_hash_1(_prev_block_hash), new_epoch(_newepoch),  block_timestamp(bs),round(_round), leader(_l), head_block_cert(head_block_cert_)
         {
         }
         THASH_id prev_root_hash_1;
@@ -21,6 +21,7 @@ namespace MsgData
         TIME_mks block_timestamp;
         int round=0;
         NODE_id leader;
+        THASH_id head_block_cert;
 
         bool equals(const REF_getter<HeartBeatREQ> &a)
         {
@@ -29,7 +30,8 @@ namespace MsgData
                     new_epoch == a->new_epoch &&
                     block_timestamp==a->block_timestamp &&
                     round==a->round &&
-                    leader==a->leader;
+                    leader==a->leader &&
+                    head_block_cert==a->head_block_cert;
         }
 
         void update(Blake2bHasher& h) const
@@ -40,6 +42,7 @@ namespace MsgData
             h.update(block_timestamp.str());
             h.update(std::to_string(round));
             h.update(leader.container);
+            h.update(head_block_cert.container);
         }
         void pack(outBuffer& b) const final
         {
@@ -51,6 +54,7 @@ namespace MsgData
             b<<block_timestamp;
             b<<round;
             b<<leader;
+            b<<head_block_cert;
         }
         void unpack(inBuffer& b) final
         {
@@ -61,6 +65,7 @@ namespace MsgData
             b>>block_timestamp;
             b>>round;
             b>>leader;
+            b>>head_block_cert;
         }
         static Base* construct()
         {

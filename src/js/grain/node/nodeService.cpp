@@ -96,8 +96,27 @@ bool Node::Service::on_startService(const systemEvent::startService *)
             sendEvent(ServiceEnum::HTTP, new httpEvent::DoListen(z, sec, this));
         sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(TIMER_STALE_CLEANUP, NULL, NULL, 60.,(route_t) this));
         // sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(TIMER_BLOCK_STATUS, NULL, NULL, 0.2, this));
-        sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(timers::TIMER_BLOCK_START, NULL, NULL, 0.2, this));
+        sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(timers::TIMER_BLOCK_START, NULL, NULL, 0.05, this));
         prev_block=load_last_block(db_state.get());
+        // Сверяем корневую гранулу ("") с корнем из last_block. Если они
+        // расходятся, БД не согласована с закоммиченным блоком — это надо
+        // видеть на старте, а не ловить через раунд.
+        if(prev_block.valid())
+        {
+            std::string g;
+            auto expected=prev_block->blockInfo->new_root_hash1;
+            if(db_state->getGranule("", &g)==0)
+            {
+                auto h=blake2b_hash(g);
+                if(h!=expected)
+                    logNode("load: ROOT GRANULE MISMATCH granule=%s prev_block=%s",
+                            h.str().c_str(), expected.str().c_str());
+                else
+                    logNode("load: root granule ok (%s)", h.str().c_str());
+            }
+            else
+                logNode("load: NO root granule in DB (prev_block expects %s)", expected.str().c_str());
+        }
         // block_lock=load_signed_block(db_state.get());   // legacy-ключ
         // loadCliVote();                                   // голоса cli (приоритетнее)
         root=getRoot(db_state.get(),prev_block);
@@ -135,7 +154,6 @@ bool Node::Service::on_startService(const systemEvent::startService *)
     sendEvent(ServiceEnum::Telnet, new telnetEvent::RegisterCommand("", "^go\\s+(.+)$", "go to child element", ListenerBase::serviceId));
     sendEvent(ServiceEnum::Telnet, new telnetEvent::RegisterCommand("", "^back$", "go to parent", ListenerBase::serviceId));
 
-    // broadcast_MsgEvent_via_broadcaster(e.get(),getMetaFull()->tree_all_nodes);
 
     return true;
 }
@@ -246,6 +264,12 @@ bool Node::Service::on_alarm(const timerEvent::TickAlarm *e)
 
     switch (e->tid)
     {
+    case timers::ALARM_SYNC_REQUIRED:
+    {
+        MUTEX_INSPECTOR;
+        ALARM_SYNC_REQUIRED();
+        return true;
+    }
     case timers::ALARM_VALIDATE_BLOCK_END:
     {
         MUTEX_INSPECTOR;
@@ -258,12 +282,8 @@ bool Node::Service::on_alarm(const timerEvent::TickAlarm *e)
         ALARM_OFFER_END();
         return true;
     }
-    case timers::ALARM_BLOCK_START_END:
-    {
-        MUTEX_INSPECTOR;
-        ALARM_BLOCK_START_END();
-        return true;
-    }
+    // ALARM_BLOCK_START_END больше не используется: сборку оффера
+    // дёргает TIMER_BLOCK_START, потому что RSP приходят по одному разу.
     case timers::ALARM_SYNC_WATCHDOG:
     {
         MUTEX_INSPECTOR;
@@ -495,10 +515,7 @@ Node::Service::~Service()
 
 bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
 {
-    if(sync_in_progress)
-    {
-        logNode("skipped: sync in progress %s %d",__FILE__,__LINE__);
-    }
+    // sync_in_progress больше не логируем: это состояние, а не отказ.
 
     auto &s=filter_NodeMsgREQ[m->node_signer][m->node_start_timestamp];
     while(s.size()>100)
@@ -511,8 +528,9 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
         return true;
     }
     s.insert(m->seqId2);
-    if(!sync_in_progress)
     {
+        // Раньше здесь стоял if(!sync_in_progress): режим синка выключен,
+        // защита теперь в проверках перед подписью.
         auto n = cells::getNodeNoCreateConst(root.get(), db_state.get(),m->node_signer);
         if(!n.valid())
             return true;
@@ -542,6 +560,10 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
             return PushOfferCERT(static_cast<const MsgData::PushOfferCERT *>(msg.get()), m->node_signer, m->route);
         case msgid::PushOfferREQ:
             return PushOfferREQ(static_cast<const MsgData::PushOfferREQ *>(msg.get()), m->node_signer, m->route);
+        case msgid::TxCollection:
+            return TxCollectionREQ(static_cast<const MsgData::TxCollection *>(msg.get()), m->node_signer, m->route);
+        case msgid::ValidateBlockCERT:
+            return ValidateBlockCERT(static_cast<const MsgData::ValidateBlockCERT *>(msg.get()), m->node_signer, m->route);
         case msgid::BlockDiffValidateREQ:
             return BlockDiffValidateREQ(static_cast<const MsgData::BlockDiffValidateREQ *>(msg.get()), m->node_signer, m->route);
 
@@ -735,17 +757,17 @@ bool Node::Service::RequestIncoming(const httpEvent::RequestIncoming* e)
     rsp.make_response(R"({"error":"not found"})");
     return true;
 }
-THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::HeartBeatREQ> &lc, MsgData::PushOfferREQ* txs)
+THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::HeartBeatREQ> &lc, MsgData::TxCollection* txs)
 {
     MUTEX_INSPECTOR;
     if (prev_block.valid())
     {
-        std::string nv;
-        for (auto& z : prev_block->node_validators) nv += z.container.substr(0,8) + ",";
-        DBG(logNode("[DIAG] prev node_validators(%zu): %s", prev_block->node_validators.size(), nv.c_str()));
+        // std::string nv;
+        // for (auto& z : prev_block->node_validators) nv += z.container.substr(0,8) + ",";
+        // DBG(logNode("[DIAG] prev node_validators(%zu): %s", prev_block->node_validators.size(), nv.c_str()));
     }
     
-    DBG(logNode("[TRACE execute_block] begin txs=%zu", (size_t)txs->transaction_bodies.size()));
+    // DBG(logNode("[TRACE execute_block] begin txs=%zu", (size_t)txs->txs.size()));
     // logNode("[execute_block] sender %s",b.)
     {
         auto st = cells::getStateNoCreate(root.get(), db_state.get(), NULL, b.hb->block_timestamp);
@@ -765,7 +787,7 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
         logNode("[DIAG] execute_block IN: cells=%zu leaves=%zu hash=%s", (size_t)db_to_save_Z.cells.size(), ks.size(), blake2b_hash(all).str().c_str());
     }
     #endif
-    DBG(logNode("execute_block: tx_count=%zu", (size_t)txs->transaction_bodies.size()));
+    DBG(logNode("execute_block: tx_count=%zu", (size_t)txs->txs.size()));
 
     // Nonce повышаем после всех tx: внутри цикла u взят до execute_transaction,
     // а откат (unpack_mx) заменяет data-объект — и incNonce уходит в отвязанный объект.
@@ -773,12 +795,12 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
     // nonce из блока применяется после цикла, поэтому в пределах блока
     // второй tx того же сендера должен видеть уже учтённый nonce.
     std::map<ADDRESS_id,int64_t> pending_nonce;
-    for (int ti = 0; ti < txs->transaction_bodies.size(); ti++)
+    for (int ti = 0; ti < txs->txs.size(); ti++)
     {
         MUTEX_INSPECTOR;
         // resetBlockExpired(b.validateBlockREQ->heart_beat->node_leader);
         std::optional<std::string> t_err;
-        auto tt=txs->transaction_bodies[ti];
+        auto tt=txs->txs[ti];
         auto tx_hash=tt->getHash();
         auto &tj = tt->tx_body;
         yyjson_val *jroot2 = yyjson_doc_get_root(tt->doc);
@@ -860,7 +882,7 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
     }
     {
         // bt.pending_fees+=i128(b.node_rewards);
-        if(txs->transaction_bodies.empty())
+        if(txs->txs.empty())
         {
             // Финальный (пустой) субблок: раздаём накопленные за блок комиссии
             // нодам один раз (а не на каждом accept — там были разные округления).
@@ -883,6 +905,7 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
             // mark_activity(alive_set, NULL, b.hb->block_timestamp);
         }
     }
+#ifdef DEBUG    
     {
         // Из чего складывается корень: сколько изменённых ячеек и какой длины ключи.
         // Если short>0 — это изменения, которые НЕ попадут в аттач (фильтр 32 байта).
@@ -894,6 +917,7 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
         logNode("execute_block: changed=%zu leaves32=%zu short=%zu shortkeys=%s",
                 (size_t)db_to_save_Z.cells.size(), l32, sh, shk.c_str());
     }
+#endif    
     auto rh=proceed_merkle_on_transaction_pool_hashers(root,db_to_save_Z);
     {
 #ifdef DEBUG        
@@ -915,13 +939,13 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
             DBG(logNode("[DIAGDUMP] %s", dump.c_str()));
         }
 #endif        
-        {
-            std::string ik; size_t inn=0;
-            for (auto& z : db_to_save_Z.cells)
-                if (z.first.size()<32) { ik += base16::encode(z.first); ik += base16::encode(z.second); inn++; }
-            logNode("[DIAG] execute_block INNER: n=%zu hash=%s", inn, blake2b_hash(ik).str().c_str());
-        }
-        DBG(logNode("[DIAG] execute_block OUT: cells=%zu leaves=%zu hash=%s root=%s", (size_t)db_to_save_Z.cells.size(), ks.size(), blake2b_hash(all).str().c_str(), rh.str().c_str()));
+        // {
+        //     std::string ik; size_t inn=0;
+        //     for (auto& z : db_to_save_Z.cells)
+        //         if (z.first.size()<32) { ik += base16::encode(z.first); ik += base16::encode(z.second); inn++; }
+        //     logNode("[DIAG] execute_block INNER: n=%zu hash=%s", inn, blake2b_hash(ik).str().c_str());
+        // }
+        // DBG(logNode("[DIAG] execute_block OUT: cells=%zu leaves=%zu hash=%s root=%s", (size_t)db_to_save_Z.cells.size(), ks.size(), blake2b_hash(all).str().c_str(), rh.str().c_str()));
     }
     return rh;
 }
@@ -1135,6 +1159,17 @@ bool Node::Service::GetPrevBlockRSP(const bcEvent::GetPrevBlockRSP *e)
 
     if (sync_in_progress)
         return true;
+    // Блок в работе: мы уже исполнили/применили оффер и ждём кворум.
+    // Синк сейчас снесёт незавершённое состояние — ждём коммита или смены раунда.
+    {
+        auto mf2=getMetaFull();
+        auto &btc=l_blocks[{prev_root_hash_Z(),mf2->round}];
+        if(btc.processed)
+        {
+            logNode("sync: block in flight (processed) -> defer");
+            return true;
+        }
+    }
     const int64_t since = (prev_block.valid() && !sync_full)
         ? prev_block->blockInfo->heart_beat->block_timestamp.v : 0;
     if (sync_full) sync_fresh_root = true;
@@ -1263,6 +1298,32 @@ void Node::Service::async_dl(const THASH_id &hash,
 
 }
 
+
+bool Node::Service::can_validate(const REF_getter<MsgData::HeartBeatREQ>& hb)
+{
+    MUTEX_INSPECTOR;
+    if(!hb.valid())
+        return false;
+    // Пустая база в hb — это генезис: у лидера ещё нет prev_block.
+    // Валидно только если мы сами на генезисе (иначе мы впереди него).
+    if(hb->prev_root_hash_1.container.empty())
+        return !prev_block.valid();
+    std::string g;
+    if(db_state->getGranule("", &g)!=0)
+    {
+        logNode("can_validate: no root granule in DB");
+        return false;
+    }
+    auto our=blake2b_hash(g);
+    if(our!=hb->prev_root_hash_1)
+    {
+        logNode("can_validate: base mismatch mine=%s hb=%s epoch mine=%lld hb=%lld",
+                our.str().c_str(), hb->prev_root_hash_1.str().c_str(),
+                (long long)epoch_current(), (long long)hb->new_epoch);
+        return false;
+    }
+    return true;
+}
 
 bool Node::Service::on_GetHashedDataREQ(const bcEvent::GetHashedDataREQ *e)
 {
@@ -1787,6 +1848,7 @@ REF_getter<BlockMetaFull> Node::Service::getMetaFull(const THASH_id &meta_root_h
             throw CommonError("if(!n.valid())");
         nnn[z]=n;
         m->bls_pks[z]=n->get_bls_pk();
+        m->ips[z]=n->get_ip();
         
     }
 

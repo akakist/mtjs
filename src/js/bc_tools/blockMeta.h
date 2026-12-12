@@ -59,10 +59,18 @@ struct BlockMetaFull: public Refcountable
     i128 full_stake_all;
     i128 full_stake_committe;
     std::map<NODE_id, blst_cpp::PublicKey> bls_pks;
+    std::map<NODE_id, std::string> ips;
     std::optional<blst_cpp::PublicKey> getBlsPk(const NODE_id& n) const
     {
         auto it=bls_pks.find(n);
         if(it!=bls_pks.end())
+            return it->second;
+        return std::nullopt;
+    }
+    std::optional<std::string> getIP(const NODE_id& n) const
+    {
+        auto it=ips.find(n);
+        if(it!=ips.end())
             return it->second;
         return std::nullopt;
     }

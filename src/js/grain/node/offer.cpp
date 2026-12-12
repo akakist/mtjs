@@ -4,6 +4,9 @@
 
 bool Node::Service::PushOfferCERT(const MsgData::PushOfferCERT* r, const NODE_id & src_node, const route_t& route)
 {
+    // Серт оффера — иммутабельный подписанный объект: кладём в кеш по хешу,
+    // чтобы его можно было достать по ссылке (догон, повторная проверка).
+    data_cache_add(r->getHash(), r);
     if(epoch_current() < catchup_skip_until()) return true;   // отладка догона
     auto mf=getMetaFull();
     auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
@@ -46,26 +49,51 @@ bool Node::Service::PushOfferCERT(const MsgData::PushOfferCERT* r, const NODE_id
                 }
             }
         }
-        logNode("PushOfferCERT: batch cleared, state verified");
-        if(!bt.pushOfferREQ.valid())
-            throw CommonError("if(!bt.pushOfferREQ.valid())");
-        if(!bt.pushOfferCERT.valid())    
-            throw CommonError("if(!bt.pushOfferCERT.valid())");
+        DBG(logNode("PushOfferCERT: batch cleared, state verified"));
+        // Нет нужных данных -> валидировать нечего: пропускаем, не падаем.
+        if(!bt.pushOfferREQ.valid() || !bt.pushOfferCERT.valid())
+        {
+            logNode("PushOfferCERT: no pushOfferREQ/CERT in bt -> skip");
+            return true;
+        }
         if(bt.pushOfferREQ->getHash()!=bt.pushOfferCERT->offer_hash)
-            throw CommonError("if(bt.pushOfferREQ->getHash()!=bt.pushOfferCERT->offer_hash)");
-        // if(!bt.hb.valid()) 
-        //     throw CommonError("if(!bt.hb.valid()) ");
+        {
+            logNode("PushOfferCERT: cert offer_hash mismatch (%s != %s) -> skip",
+                    bt.pushOfferREQ->getHash().str().c_str(),
+                    bt.pushOfferCERT->offer_hash.str().c_str());
+            return true;
+        }
         auto d=data_cache_get(r->offer_hash);
         if(!d.valid())
-            throw CommonError("if(!d.valid())");
+        {
+            logNode("PushOfferCERT: offer %s not in cache -> skip", r->offer_hash.str().c_str());
+            return true;
+        }
         auto dd=dynamic_cast<MsgData::PushOfferREQ*>(d.get());
-        if(!dd) throw CommonError("auto dd=dynamic_cast<MsgData::PushOfferREQ*>(d.get());");
-        auto h=data_cache_get(dd->blockStartCERT->hb_hash);
-        if(!h.valid()) throw CommonError("auto h=data_cache_get(dd->blockStartCERT->hb_hash);");
+        if(!dd)
+        {
+            logNode("PushOfferCERT: cached %s is not PushOfferREQ -> skip", r->offer_hash.str().c_str());
+            return true;
+        }
+        auto certv=data_cache_get(dd->blockStartCERT_hash);
+        auto *cert=dynamic_cast<MsgData::BlockStartCERT*>(certv.get());
+        if(!cert)
+        {
+            logNode("PushOfferCERT: no BlockStartCERT %s in cache -> skip", dd->blockStartCERT_hash.str().c_str());
+            return true;
+        }
+        auto h=data_cache_get(cert->hb_hash);
+        if(!h.valid())
+        {
+            logNode("PushOfferCERT: no hb %s in cache -> skip", cert->hb_hash.str().c_str());
+            return true;
+        }
         auto hb=dynamic_cast<MsgData::HeartBeatREQ*>(h.get());
-
-
-        //∂r->offer_hash;
+        if(!hb)
+        {
+            logNode("PushOfferCERT: cached %s is not HeartBeatREQ -> skip", cert->hb_hash.str().c_str());
+            return true;
+        }
        process_offer(bt.pushOfferREQ,hb);
     }
     else if(bt.processed)
@@ -76,17 +104,13 @@ bool Node::Service::PushOfferCERT(const MsgData::PushOfferCERT* r, const NODE_id
 }
 bool Node::Service::verify_pushOfferCERT(const REF_getter<MsgData::PushOfferCERT> &c, BlockMetaFull* mf)
 {
+        if(c->nodes.size()==0)
+            return false;
         i128 stake=i128(0);
         {
             std::vector<blst_cpp::PublicKey> pks;
-            // logNode("COMMITTEE size %d, full_stake=%s", (int)mf->committee_vne.size(), mf->full_stake_committe.str().c_str());
-            // for(auto& z: mf->committee_vne)
-            //     logNode("  COMMITTEE node %s stake=%s", z.name.container.c_str(), z.stake_A.str().c_str());
-            // logNode("CERT nodes: %d, full_stake_committe=%s", (int)c->nodes.size(), mf->full_stake_committe.str().c_str());
             for(auto& n: c->nodes)
             {
-                // bool ink=mf->isMemberCommitte(n);
-                // logNode("  CERT node %s in_committe=%d prev_stake=%s", n.container.c_str(), (int)ink, mf->getPrevStake(n).str().c_str());
                 auto p=mf->getBlsPk(n);
                 if(!p)
                 {
@@ -151,39 +175,87 @@ void Node::Service::ALARM_OFFER_END()
     
 }
 
+bool Node::Service::TxCollectionREQ(const MsgData::TxCollection *r, const NODE_id &src_node, const route_t &route)
+{
+    MUTEX_INSPECTOR;
+    // Кладём без проверки: тело нужно будет при исполнении, а адресация
+    // по хешу содержимого гарантирует, что подменить его нельзя.
+    auto h=r->getHash();
+    data_cache_add(h,r);
+    return true;
+}
+
 bool Node::Service::PushOfferREQ(const MsgData::PushOfferREQ *r, const NODE_id &src_node, const route_t &route)
 {
     MUTEX_INSPECTOR;
     auto h=r->getHash();
     data_cache_add(h,r);
-    if(!verify_blockStartCERT(r->blockStartCERT))
+    
+    auto certv=data_cache_get(r->blockStartCERT_hash);
+    auto *cert=dynamic_cast<MsgData::BlockStartCERT*>(certv.get());
+    if(!cert)
+    {
+        logNode("PushOfferREQ: no BlockStartCERT %s in cache -> skip", r->blockStartCERT_hash.str().c_str());
+        return true;
+    }
+    
+    if(!verify_blockStartCERT(cert))
     {
         logNode("if(!verify(r->blockStartCERT))");
         return false;
 
     }
-    auto h1=data_cache_get(r->blockStartCERT->hb_hash);
+    
+    auto h1=data_cache_get(cert->hb_hash);
     if(!h1.valid())
-        throw CommonError("if(!h1.valid())");
+    {
+        // Данных, на которые ссылается оффер, у нас нет -> валидировать
+        // нечего, не подписываем и не падаем.
+        logNode("PushOfferREQ: no hb %s in cache -> skip (cannot validate)",
+                cert->hb_hash.str().c_str());
+        return true;
+    }
+    
     auto *hb=dynamic_cast<MsgData::HeartBeatREQ*> (h1.get());
     if(!hb)
-        throw CommonError("if(!hb)");
+    {
+        logNode("PushOfferREQ: cached %s is not HeartBeatREQ -> skip",
+                cert->hb_hash.str().c_str());
+        return true;
+    }
+    
     
     auto mf=getMetaFull();
     auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
 
-    // bt.hb=hb;
-    // for(auto& z:r-)
-
-    if(!bt.pushOffer_replied)
+    // Отвечаем, только если у нас есть тела (TxCollection по ссылке).
+    if(r->txs_hash.container.size() && !data_cache_get(r->txs_hash).valid())
     {
+        if(mf->isMemberCommitte(this_node_name))
+            logErr2("!!!!!!! COMMITTEE %s HAS NO TxCollection %s for offer %s (round=%d) -> RSP skipped",
+                    this_node_name.container.c_str(), r->txs_hash.str().c_str(),
+                    r->getHash().str().c_str(), mf->round);
+        return true;
+    }
+    
+    auto &hbs=hb_blocks[hb->getHash()];
+    if(!hbs.replied_offer)
+    {
+        // Подписываем ответ на оффер только на своей базе.
+        REF_getter<MsgData::HeartBeatREQ> hbr(hb);
+        if(!can_validate(hbr))
+        {
+            logNode("PushOfferRSP: cannot validate base -> skip reply");
+            return true;
+        }
         REF_getter<MsgData::PushOfferRSP> z=new MsgData::PushOfferRSP;
         z->offer_hash=h;
         z->sig.sign(my_sk_bls,h.container);
         pass_NodeMsgRSP(z.get(),poppedFrontRoute(route));
-        bt.pushOffer_replied=true;
+        hbs.replied_offer=true;
         bt.pushOfferREQ=r;
     }
+    
     data_cache_add(r->getHash(),r);
     return true;
 }
@@ -193,7 +265,7 @@ bool Node::Service::PushOfferRSP(const MsgData::PushOfferRSP* r, const NODE_id &
     auto mf=getMetaFull();
     auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
     if(!bt.pushOfferCERT.valid())
-        throw CommonError("if(!bt.pushOfferCERT.valid()) $234");
+        { logNode("process_offer: no pushOfferCERT -> skip"); return true; }
     
     if(r->offer_hash != bt.pushOfferCERT->offer_hash)
     {
@@ -224,6 +296,24 @@ bool Node::Service::PushOfferRSP(const MsgData::PushOfferRSP* r, const NODE_id &
 void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offer,const REF_getter<MsgData::HeartBeatREQ> & hb)
 {
     MUTEX_INSPECTOR;
+    // Тела берём из коллекции по ссылке. Нет коллекции -> исполнять нечего.
+    REF_getter<MsgData::TxCollection> col;
+    if(offer->txs_hash.container.size())
+    {
+        auto cv=data_cache_get(offer->txs_hash);
+        auto *cp=dynamic_cast<MsgData::TxCollection*>(cv.get());
+        if(!cp)
+        {
+            logNode("process_offer: no TxCollection %s -> skip execution",
+                    offer->txs_hash.str().c_str());
+            return;
+        }
+        col=cp;
+    }
+    else
+    {
+        col=new MsgData::TxCollection;   // пустой блок
+    }
 
     DBG(logNode("void Node::Service::process_offer"));
     // Батч — общий на ноду и может содержать остатки прошлой попытки/раунда.
@@ -245,20 +335,6 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
     {
 
         MUTEX_INSPECTOR;
-        // auto new_root_hash =
-        // auto d=data_cache_get(offer);
-        // if(!d.valid())
-        // {
-        //     logNode("cannot find offer");
-        //     return;
-        // }
-        // auto validateBlockREQ = dynamic_cast<MsgData::PushOfferREQ*>(d.get());
-        // if(!validateBlockREQ)
-        // {
-        //     logNode("if(!t.validateBlockREQ.valid())");
-        //     return;
-        // }
-        
 
         auto v = cells::getValuesNoCreateConst(root.get(),db_state.get());
         b.fees = FeesSnapshot{
@@ -278,47 +354,8 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
             .ttl_seconds_per_gas  = v->getValue("ttl_seconds_per_gas"),
             .gas_create_address   = v->getValue("gas_create_address"),
         };
-        {
-            // auto d2=data_cache_get(offer);
-            // if(!d2.valid())
-            // {
-            //     logNode("if(!offer.valid())");
-            //     return;
-            // }
-            // auto offr=dynamic_cast<MsgData::PushOfferREQ*>(d2.get());
-            // if(!offr)
-            // {
-            //     logNode("if(!offr)");
-            //     return;
-            // }
-            // b.pushOfferREQ=offr;
-        }
         b.hb=hb;
-        // {
-        //     auto d3=data_cache_get(b.pushOfferREQ->blockStartCERT->hb_hash);
-        //     if(!d3.valid())
-        //     {
-        //         logNode("if(!d3.valid())");
-        //         return;
-        //     }
-        //     b.hb=dynamic_cast<MsgData::HeartBeatREQ*> (d3.get());
-        //     if(!b.hb.valid())
-        //     {
-        //         logNode("if(!b.hb.valid())");
-        //         return;
-        //     }
-        // }
         
-        // b.hb=l_blocks[prev_root_hash_Z()].block_status;
-        // Корень ДО этого субблока: для sb_0 — база раунда (hb->prev_root_hash_1),
-        // для остальных — корень, накопленный предыдущими субблоками.
-        // proceed_merkle до execute_block безвреден: на чистом дереве даёт текущий корень,
-        // его дамп потом перезапишется внутри execute_block.
-        // const THASH_id prev_root = (subblock == 0)
-        //     ? b.blockStatusREQ->hb->prev_root_hash_1
-        //     : proceed_merkle_on_transaction_pool_hashers(root, db_to_save_Z);
-        // База должна совпадать с заявленной в hb/prev_root, иначе это чужое
-        // состояние (двойное исполнение, остатки прошлого раунда) — исполнять нельзя.
         {
             // Дешёвая проверка базы: свернуть дерево и сравнить с prev_root.
             // Совпало — в БД не ходим. Не совпало — подтягиваем корневую гранулу
@@ -331,11 +368,11 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
             DBG(logNode("[DIAG] process_offer PRE: folded=%s expected=%s", pre.str().c_str(), expected.str().c_str()));
             if(expected.container.size() && pre != expected)
             {
-                logNode("[DIAG] root mismatch -> reload from granule");
+                DBG(logNode("[DIAG] root mismatch -> reload from granule"));
                 root = getRoot(db_state.get(), prev_block);
                 _db_to_save chk2;
                 pre = proceed_merkle_on_transaction_pool_hashers(root, chk2);
-                logNode("[DIAG] after reload: folded=%s expected=%s", pre.str().c_str(), expected.str().c_str());
+                // logNode("[DIAG] after reload: folded=%s expected=%s", pre.str().c_str(), expected.str().c_str());
                 if(pre != expected)
                 {
                     logNode("[DIAG] root still mismatch -> skip execution");
@@ -358,7 +395,7 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
             DBG(logNode("process_offer: offer_cert %s nodes=%zu",
                     b.offer_cert->getHash().str().c_str(), (size_t)b.offer_cert->nodes.size()));
         }
-        auto new_root_hash = execute_block(b, b.hb,offer.get());
+        auto new_root_hash = execute_block(b, b.hb,col.get());
                 
         std::map<std::string, std::string> diffs;
         for(auto& z:db_to_save_Z.cells)
@@ -369,7 +406,7 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
             }
         }
         std::vector<THASH_id> tx_hashes;
-        for(auto & z:offer->transaction_bodies)
+        for(auto & z:col->txs)
             tx_hashes.push_back(z->getHash());
 
         {
@@ -409,14 +446,6 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
         REF_getter<MsgData::ValidateBlockRSP> rsp = new MsgData::ValidateBlockRSP();
 
         rsp->blockInfo = blockInfo;
-        // if (getenv("MTJS_TREE_DUMP")) {
-        //     std::string dbg;
-        //     for (auto& z : diffs)
-        //         dbg += base16::encode(z.first).substr(0,12) + ":" +
-        //                base16::encode(blake2b_hash(z.second).container).substr(0,12) + " ";
-        //     logNode("[DIAG leader diff] n=%zu %s", diffs.size(), dbg.c_str());
-        // }
-        // rsp->att_data = t.att_data;
 
         data_cache_add(b.att_data->getHash(),b.att_data.get());
 

@@ -73,7 +73,7 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
     auto att_data=att_ref.get();
 
     if(!att_data)
-        throw CommonError("if(!att_data) #8463");
+        { logNode("apply_diffs: no att_data %s -> skip", b->att_data_hash.str().c_str()); return; }
 
     // Кеш content-addressed, но объект могли изменить ПОСЛЕ data_cache_add.
     // getHash() считается заново, поэтому сверка ловит именно такой случай.
@@ -91,8 +91,8 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
     // сдвинется дважды. Применение — путь не-комитета.
     if(mf->isMemberCommitte(this_node_name))
     {
-        logNode("apply_diffs: we are committee -> execute path, skip apply (block=%s)",
-                b->getHash().str().c_str());
+        DBG(logNode("apply_diffs: we are committee -> execute path, skip apply (block=%s)",
+                b->getHash().str().c_str()));
         return;
     }
     // Если мы уже исполняли этот раунд сами, применять диффы нельзя:
@@ -118,8 +118,8 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
             return;
         }
     }
-    logNode("apply_diffs: att %s diffs=%zu prev_root=%s",
-            b->att_data_hash.str().c_str(), att_data->diffs.size(), b->prev_root.str().c_str());
+    DBG(logNode("apply_diffs: att %s diffs=%zu prev_root=%s",
+            b->att_data_hash.str().c_str(), att_data->diffs.size(), b->prev_root.str().c_str()));
 
     // База: свёртка дерева должна равняться prev_root блока. Иначе диффы лягут
     // на чужое состояние, и корень не сойдётся (нода разъедется).
@@ -158,13 +158,6 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
     // а листья и так накоплены аксессорами в db_to_save_Z
     auto new_root_hash=proceed_merkle_on_transaction_pool_hashers(root,db_to_save_Z);
 
-    {
-        std::string ik; size_t inn=0;
-        for (auto& z : db_to_save_Z.cells)
-            if (z.first.size()<32) { ik += base16::encode(z.first); ik += base16::encode(z.second); inn++; }
-        logNode("[DIAG] apply_diffs INNER: n=%zu hash=%s (folded=%s expected=%s)",
-                inn, blake2b_hash(ik).str().c_str(), new_root_hash.str().c_str(), b->new_root_hash1.str().c_str());
-    }
     if(new_root_hash!=b->new_root_hash1)
     {
         logNode("apply_diffs: root mismatch new=%s expected=%s diffs=%zu -> reload tree",
@@ -173,6 +166,12 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
         // закоммиченному состоянию, иначе следующие раунды работают на грязном.
         db_to_save_Z.cells.clear();
         root=getRoot(db_state.get(), prev_block);
+        return;
+    }
+    // Подписываем только то, что можем провалидировать по своей БД.
+    if(!can_validate(b->heart_beat))
+    {
+        logNode("validate: cannot validate base -> skip vote for %s", b->getHash().str().c_str());
         return;
     }
     REF_getter<MsgData::ValidateBlockRSP> rq=new MsgData::ValidateBlockRSP;
@@ -187,7 +186,7 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
         _db_to_save tmp;
         auto cur=proceed_merkle_on_transaction_pool_hashers(root,tmp);
 
-        logNode("[DIAG] apply_diffs END: folded=%s expected=%s", cur.str().c_str(), b->new_root_hash1.str().c_str());
+        DBG(logNode("[DIAG] apply_diffs END: folded=%s expected=%s", cur.str().c_str(), b->new_root_hash1.str().c_str()));
     }
 
 }
@@ -257,11 +256,11 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
         }
     }
     DBG(logNode("db_state->write_granules_batch(db_to_save_Z);");)
-    logNode("commit: write_granules_batch START cells=%zu", (size_t)db_to_save_Z.cells.size());
+    DBG(logNode("commit: write_granules_batch START cells=%zu", (size_t)db_to_save_Z.cells.size()));
     {
         auto tw=getNow();
         db_state->write_granules_batch(db_to_save_Z);
-        logNode("commit: write_granules_batch END took %lld us", (long long)(getNow().v - tw.v));
+        DBG(logNode("commit: write_granules_batch END took %lld us", (long long)(getNow().v - tw.v)));
     }
     if (!local_deletes.empty()) {
         int skipped = 0;
@@ -283,7 +282,7 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
     prev_block=ba;
     l_blocks.clear();
     block_meta.clear();
-    tx_sent.clear();   // sent живёт до конца блока
+    // tx_sent удалён: см. комментарий в hb.cpp
 
     for (auto &z : att->tx_hashes)
     {
@@ -307,7 +306,7 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
         auto expected=prev_root_hash_Z();
         if(expected.container.size() && cur==expected)
         {
-            logNode("commit END: tree kept folded=%s (fold %lld us)", cur.str().c_str(), dt);
+            DBG(logNode("commit END: tree kept folded=%s (fold %lld us)", cur.str().c_str(), dt));
         }
         else
         {
@@ -379,44 +378,23 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
     // logNode("ValidateBlockRSP @33");
     if(sync_in_progress)
     {
-        logNode("ValidateBlockRSP skipped: sync in progress");
-        return true;
     }
     DBG(logNode("ValidateBlockRSP: atthash %s from %s",r->blockInfo->att_data_hash.str().c_str(),src_node.container.c_str());)
     // без этого ниже разыменование пустых REF (в дебаге бросает, в релизе сегфолт)
     if(!r->blockInfo.valid() || !r->blockInfo->heart_beat.valid())
-        throw CommonError("ValidateBlockRSP: no blockInfo/heart_beat @#447");
+        { logNode("ValidateBlockRSP: no blockInfo/heart_beat -> skip"); return true; }
 
     {   // отладка догона: только если скип реально задан
         auto sk=catchup_skip_until();
         if(sk>0 && r->blockInfo->heart_beat->new_epoch <= sk) return true;
     }
 
-    // Поздний голос за уже принятую (или более старую) эпоху — штатная ситуация:
-    // события долетают асинхронно после коммита. Отсекаем до тяжёлых проверок и без лога.
-    if(r->blockInfo->heart_beat->new_epoch < epoch_current())
-        return true;
+    // Голос — это предложение: ничего не отсекаем по эпохе/базе, иначе
+    // отставшая нода никогда не соберёт кворум и не сможет догнать.
 
-    if (r->blockInfo->heart_beat->prev_root_hash_1 != prev_root_hash_Z())
-    {
-        logNode("ValidateBlockRSP: prev_root mismatch (vote_epoch=%lld my_epoch=%lld vote_prev=%s my_prev=%s) from %s",
-                (long long)r->blockInfo->heart_beat->new_epoch, (long long)epoch_current(),
-                r->blockInfo->heart_beat->prev_root_hash_1.str().c_str(),
-                prev_root_hash_Z().str().c_str(), src_node.container.c_str());
-        return true;
-    }
     auto mf=getMetaFull();
     auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
 
-    // hb внутри BlockInfo должен совпадать с тем, что мы приняли в BlockStartCERT.
-    // Это закрывает сразу эпоху, раунд и базу: они все внутри hb_hash.
-    if(bt.blockStartCERT.valid() && r->blockInfo->heart_beat->getHash() != bt.blockStartCERT->hb_hash)
-    {
-        logNode("ValidateBlockRSP: hb mismatch vote_hb=%s cert_hb=%s from %s",
-                r->blockInfo->heart_beat->getHash().str().c_str(),
-                bt.blockStartCERT->hb_hash.str().c_str(), src_node.container.c_str());
-        return true;
-    }
     // if(!bt.block_status.valid())
     //     throw CommonError("if(!bt.block_status.valid())");
 
@@ -433,15 +411,8 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
         return true;
     }
 
-    if(!bt.pushOfferCERT.valid())
+    if(false)
     {
-        logNode("if(!bt.pushOfferCERT.valid()) 22#");
-        return true;
-    }
-    if(r->blockInfo->offer_hash!=bt.pushOfferCERT->offer_hash)
-    {
-        logNode("if(r->blockInfo->offer_hash!=bt.pushOfferCERT->offer_hash)");
-        return true;
     }
     auto h=r->blockInfo->getHash();
         {
@@ -451,6 +422,7 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
         add_accepted(r,src_node,mf.get(),bt.m_ValidateBlockCERT,minstake);
     }
 
+#ifdef DEBUG
     {
         size_t hashes=bt.m_ValidateBlockCERT.size(), votes=0;
         std::string hs;
@@ -460,7 +432,9 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
             hs+=z.first.str().substr(0,8)+":"+std::to_string(z.second->node_validators.size())+" ";
         }
         logNode("votes: hashes=%zu total=%zu [%s]", hashes, votes, hs.c_str());
+        
     }
+#endif
     sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_VALIDATE_BLOCK_END,NULL,NULL,0.05,this));
 
     XPASS;
@@ -513,22 +487,94 @@ void Node::Service::ALARM_VALIDATE_BLOCK_END()
         apply_diffs(bt.m_ValidateBlockCERT[winner_com]->blockInfo);
         DBG(logNode("apply_diffs"));
     }
-    if(winner_all!=winner_com)
-    throw CommonError("if(winner_all!=winner_com)");
+    // winner_com пустой = ни один голосующий не признан членом комитета ПО НАШЕМУ
+    // состоянию. Это нормально, когда мы отстали (наш комитет другой), и вилкой
+    // не является. Вилка — только когда оба победителя есть и они разные.
+    if(winner_com.container.size() && winner_all!=winner_com)
+    { logErr2("FORK SUSPECT: winner_all=%s winner_com=%s -> skip",winner_all.str().c_str(),winner_com.str().c_str()); return; }
+    if(!winner_com.container.size())
+        winner_com=winner_all;
     if(quorum_all)
     {
         DBG(logNode("quorum_all"));
         auto &ba=bt.m_ValidateBlockCERT[winner_all];
+        if(ba->blockInfo->prev_root!=prev_root_hash_Z())
+        {
+            logNode("if(ba->blockInfo->prev_root!=prev_root_hash_Z())");
+            return;
+        }
         auto d=data_cache_get(ba->blockInfo->att_data_hash);
         if(!d.valid())
-            throw CommonError("if(!d.valid())");
+            { logNode("finalize: no att_data -> skip"); return; }
         auto *att=dynamic_cast<MsgData::attachment_data*> (d.get());
         if(!att)
-            throw CommonError("if(!att)");
+            { logNode("finalize: cached is not attachment_data -> skip"); return; }
         finalize_round(att,ba);
     }
     else 
     {
         DBG(logNode("ALARM_VALIDATE_BLOCK_END: !quorum_all"));
     }
+}
+
+bool Node::Service::ValidateBlockCERT(const MsgData::ValidateBlockCERT* r, const NODE_id & src_node, const route_t &route)
+{
+    MUTEX_INSPECTOR;
+    auto mf=getMetaFull();
+    if(!verify_block_cert(r,mf.get()))
+        return true;
+    data_cache_add(r->getHash(),r);
+    /// тема догона
+    if(r->blockInfo->heart_beat->new_epoch > prev_block->blockInfo->heart_beat->new_epoch)
+    {
+        head_certs[src_node]=r;      // копим head-серты по отправителю
+        /// и взводим таймер для старта догона.
+        sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_SYNC_REQUIRED,NULL,NULL,0.2,this));
+    }
+    if(r->blockInfo->heart_beat->new_epoch < prev_block->blockInfo->heart_beat->new_epoch)
+    {
+        broadcast_MsgEvent_via_broadcaster(prev_block.get(),mf->tree_all_nodes);
+    }
+    return true;
+}
+
+void Node::Service::ALARM_SYNC_REQUIRED()
+{
+    MUTEX_INSPECTOR;
+    if(head_certs.empty())
+        return;
+    auto mf=getMetaFull();
+    int64_t best=-1;
+    std::vector<REF_getter<MsgData::ValidateBlockCERT> > cand;
+    for(auto& z: head_certs)
+    {
+        auto &c=z.second;
+        if(!c.valid() || !c->blockInfo.valid()) continue;
+        if(!verify_block_cert(c, mf.get())) continue;      // проверяем по своему стейку
+        auto e=(int64_t)c->blockInfo->heart_beat->new_epoch;
+        if(e>best) { best=e; cand.clear(); cand.push_back(c); }
+        else if(e==best) cand.push_back(c);
+    }
+    head_certs.clear();
+    if(best<0)
+        return;
+    if(best <= (int64_t)epoch_current())
+        return;
+    auto pick=cand[rand()%cand.size()];
+    logNode("ALARM_SYNC_REQUIRED: head epoch=%lld > ours=%lld", (long long)best, (long long)epoch_current());
+    // Серт уже есть, поэтому блок не запрашиваем: сразу синк гранул.
+    sync_target = pick;
+    std::vector<NODE_id> nn;
+    for(auto& z:pick->node_validators) nn.push_back(z);
+    if(nn.empty()) return;
+    auto ip=mf->getIP(nn[rand()%nn.size()]);
+    if(!ip) return;
+    const int64_t since = (prev_block.valid() && !sync_full)
+        ? prev_block->blockInfo->heart_beat->block_timestamp.v : 0;
+    REF_getter<bcEvent::syncGetGranulesREQ> rq =
+        new bcEvent::syncGetGranulesREQ(since, this_node_name, getNow().v, ListenerBase::serviceId);
+    rq->sign(my_sk_ed);
+    sendEvent(*ip, ServiceEnum::Node, rq.get());
+    sync_in_progress = true;
+    sendEvent(ServiceEnum::Timer, new timerEvent::StopAlarm(timers::ALARM_SYNC_WATCHDOG,NULL,this));
 }
