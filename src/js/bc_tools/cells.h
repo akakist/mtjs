@@ -24,6 +24,7 @@
 #include "bc_vote.h"
 #include "bc_state.h"
 #include "bc_activity.h"
+#include "bc_md.h"
 
 struct IDatabase;
 
@@ -131,6 +132,11 @@ namespace cells {
     REF_getter<bc_activity> getActivityOrCreate(Cellable* root, IDatabase* db,
                                         const std::string& granule_dbid, const std::set<std::string> &additional,
                                         TTL_sec ttl, Rollback *roll, TIME_mks block_timestamp);
+
+    REF_getter<bc_md> getMdOrCreate(Cellable* root, IDatabase* db, const std::string& name, Rollback* roll, TIME_mks block_timestamp);
+    REF_getter<bc_md> getMdNoCreate(Cellable* root, IDatabase* db, const std::string& name, Rollback *roll, TIME_mks block_timestamp);
+    REF_getter<const bc_md> getMdNoCreateConst(Cellable* root, IDatabase* db, const std::string& name);
+
 
     void touchActivity(Cellable* root, IDatabase* db,
                     const std::string& granule_dbid,

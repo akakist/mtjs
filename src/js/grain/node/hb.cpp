@@ -147,14 +147,16 @@ void Node::Service::TIMER_BLOCK_START()
             {
                 if(!bt.hb_0.valid())
                 {
+    MUTEX_INSPECTOR;
                     THASH_id bh;
                     if(prev_block.valid())
                         bh=prev_block->getHash();
                     bt.hb_0=new MsgData::HeartBeatREQ(prev_root_hash_Z(),epoch_current(),iUtils->getNow(),mf->round,this_node_name, bh);
                 }
                 auto hb_hash=bt.hb_0->getHash();
-                if(!hb_blocks[hb_hash].head_cert_sent)
+                if(!hb_blocks[hb_hash].head_cert_sent && prev_block.valid())
                 {
+    MUTEX_INSPECTOR;
                     broadcast_MsgEvent_via_broadcaster(prev_block.get(),mf->tree_all_nodes);
                     hb_blocks[hb_hash].head_cert_sent=true;
                 }

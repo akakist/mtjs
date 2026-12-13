@@ -13,6 +13,7 @@
 #include "bc_contract_balance.h"
 #include "bc_state.h"
 #include "bc_activity.h"
+#include "bc_md.h"
 
 std::vector<data_base *(*)(Cellable *)> db_constructors = {
     +[](Cellable *p) -> data_base *
@@ -40,6 +41,7 @@ std::vector<data_base *(*)(Cellable *)> db_constructors = {
 
     +[](Cellable *p) -> data_base * { return new bc_state(p); }, 
     +[](Cellable *p) -> data_base * { return new bc_activity(p); }, 
+    +[](Cellable *p) -> data_base * { return new bc_md(p); }, 
 
     // bc_deleted: тумбстоун, данных нет. unpack_mx не вызывает конструктор,
     // потому что у такой ячейки valid=false. ВАЖНО: порядок обязан совпадать

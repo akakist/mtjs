@@ -48,6 +48,14 @@ namespace cells {
     {
         return getPath(getContractKey(name));
     }
+    std::string getMdKey(const std::string& name)
+    {
+        return "MD_" + name;
+    }
+    std::vector<std::string> getMdPath(const std::string& name)
+    {
+        return getPath(getMdKey(name));
+    }
     std::string getContractDataKey(const CONTRACT_id& contract, const CONTRACT_DATA_id& dataId)
     {
         return "CONTRACT_DATA_" + contract.container + "_" + dataId.container;
@@ -783,12 +791,42 @@ REF_getter<bc_activity> getActivityOrCreate(Cellable* root, IDatabase* db,
     return act;
 }
 
-    // void touchActivity(Cellable* root, IDatabase* db,
-    //                 const std::string& granule_dbid,
-    //                 Rollback* roll, TIME_mks block_timestamp) {
-    //     auto act = getActivityNoCreate(root, db, granule_dbid);
-    //     if (!act.valid()) return;
-    //     act->update_time(block_timestamp, roll);
-    //     // act->setDirty(roll);
-    // }
+    REF_getter<bc_md> getMdOrCreate(Cellable* root, IDatabase* db, const std::string& name, Rollback* roll, TIME_mks block_timestamp)
+    {
+        MUTEX_INSPECTOR;
+        std::set<REF_getter<Cellable>> exclude;
+        auto cc = getByPathOrCreate(root, db, getMdPath(name), true, roll, block_timestamp);
+        if (!cc.valid())
+            throw CommonError("if(!cc.valid())");
+        if (cc->data.valid())
+            throw CommonError("if(cc->data.valid())");
+        REF_getter<bc_md> bc = new bc_md(cc.get());
+        cc->data = bc.get();
+        cc->payload_ctor_idx = hsh::bc_md;
+        return bc;
+    }
+
+    REF_getter<bc_md> getMdNoCreate(Cellable* root, IDatabase* db, const std::string& name, Rollback* roll, TIME_mks t)
+    {
+        MUTEX_INSPECTOR;
+        auto cc = getByPathNoCreate(root, db, getMdPath(name),true,roll,t);
+        if (!cc.valid())
+            return NULL;
+        if (!cc->data.valid())
+            return NULL;
+        return dynamic_cast<bc_md*>(cc->data.get());
+    }
+
+    REF_getter<const bc_md> getMdNoCreateConst(Cellable* root, IDatabase* db, const std::string& name)
+    {
+        MUTEX_INSPECTOR;
+        auto cc = getByPathNoCreateConst(root, db, getMdPath(name), true);
+        if (!cc.valid())
+            return NULL;
+        if (!cc->data.valid())
+            return NULL;
+        return dynamic_cast<const bc_md*>(cc->data.get());
+    }
+
+
 }
