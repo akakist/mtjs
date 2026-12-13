@@ -61,6 +61,7 @@ const char *msgName(int id)
     case msgid::PushOfferREQ: return "PushOfferREQ";
     case msgid::TxCollection: return "TxCollection";
     case msgid::PushOfferRSP: return "PushOfferRSP";
+    case msgid::NodeSet: return "NodeSet";
     default:
         return "unknown";
     }

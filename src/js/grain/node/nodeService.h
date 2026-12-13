@@ -168,7 +168,7 @@ namespace Node
         bool syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m);
         bool syncGetGranulesREQ(const bcEvent::syncGetGranulesREQ*e);
 
-        void mark_activity(const std::set<NODE_id>& alive_set, Rollback* roll, TIME_mks block_timestamp);
+        // void mark_activity(const std::set<NODE_id>& alive_set, Rollback* roll, TIME_mks block_timestamp);
 
         void broadcast_MsgEvent_via_broadcaster(const REF_getter<MsgData::Base>& p,  const TreeNode &tree);
         void pass_NodeMsgRSP(const MsgData::Base *e,const route_t& r);

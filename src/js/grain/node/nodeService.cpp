@@ -1834,15 +1834,11 @@ REF_getter<BlockMetaFull> Node::Service::getMetaFull(const THASH_id &meta_root_h
     // Активность = подпись диффа в пределах TTL (last_seen не протух).
     // живость — по last_update (timestamp): 0 = sentinel «ещё не пинговал» → включаем;
     // иначе сравниваем отставание с TTL (детерминированно по block_timestamp прошлого блока).
-    const TTL_mks NODE_TTL = TTL_mks{60 * 1000000};   // 60с
-    TIME_mks now_ts = prev_block.valid()
-        ? prev_block->blockInfo->heart_beat->block_timestamp : TIME_mks{};
-    auto node_active = [&](const bc_node* n) -> bool {
-        if (n->last_update.v == 0) return true;
-        return (now_ts - n->last_update) <= NODE_TTL;
-    };
+    // const TTL_mks NODE_TTL = TTL_mks{60 * 1000000};   // 60с
+    // TIME_mks now_ts = prev_block.valid()
+    //     ? prev_block->blockInfo->heart_beat->block_timestamp : TIME_mks{};
     for (auto& x : nnn)
-        if (x.second->isEnabled() && node_active(x.second.get())
+        if (x.second->isEnabled()
             && x.second->get_full_stake() > 0
             && x.second->get_full_stake() >= minstake)
             live_nodes++;
@@ -1853,7 +1849,7 @@ REF_getter<BlockMetaFull> Node::Service::getMetaFull(const THASH_id &meta_root_h
 
     for(auto &x: nnn)
     {
-        if(!x.second->isEnabled() || !node_active(x.second.get()))
+        if(!x.second->isEnabled())
             continue;
         // Нода без стейка — не валидатор: не должна попадать в ротацию лидера,
         // иначе созданная через node_create «фантомная» нода даёт мёртвые слоты.
@@ -1903,8 +1899,6 @@ REF_getter<BlockMetaFull> Node::Service::getMetaFull(const THASH_id &meta_root_h
     {
         auto n = cells::getNodeNoCreateConst(root.get(), db_state.get(),m->vne[i].name);
         if (!n.valid())
-            continue;
-        if (n->last_update.v == 0)
             continue;
         if(m->vne[i].stake_A>=minstake)
         {

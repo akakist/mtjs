@@ -100,6 +100,7 @@ namespace msgid
         PushOfferRSP,
         PushOfferCERT,
         TxCollection,
+        NodeSet,
     };
 
 }
