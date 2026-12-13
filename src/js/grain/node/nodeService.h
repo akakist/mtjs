@@ -73,7 +73,7 @@ std::set<NODE_id> getValidators(TIME_mks block_timestamp, IDatabase* db);
 #define MAX_TXS_PER_BLOCK 200
 /// Таймаут задачи async_dl (получение данных по хешам) и TTL кеша данных.
 #define DL_TASK_TIMEOUT_SEC 3.0
-#define DATA_CACHE_TTL_SEC 300
+#define DATA_CACHE_TTL_SEC 60
 
 namespace Node
 {
@@ -94,7 +94,7 @@ namespace Node
         ALARM_SYNC_WATCHDOG,
         TIMER_REPORT_MEM,
         TIMER_STALE_CLEANUP,
-        TIMER_BLOCK_STATUS,   // периодическая рассылка статуса лидером (200 мс)
+        // TIMER_BLOCK_STATUS,   // периодическая рассылка статуса лидером (200 мс)
         // TIMER_BLOCK_EXPIRED,
         ALARM_DL_TIMEOUT,   // шаг 3: повтор сбора сертификата 2/3
         TIMER_BLOCK_START,

@@ -229,15 +229,20 @@ bool Node::Service::on_timer(const timerEvent::TickTimer *e)
         MUTEX_INSPECTOR;
             const int64_t now = getNow().v;
             const int64_t ttl = (int64_t)DATA_CACHE_TTL_SEC * 1000000;
+
+            int cnt=0;
             for (auto it = data_cache.begin(); it != data_cache.end(); )
             {
+                
                 if (now - it->second.first > ttl)
                 {
                     // data_cache.erase(it->first);
                     it = data_cache.erase(it);
+                    cnt++;
                 }
                 else ++it;
             }
+            logNode("[data_cache] cleanup %d items",cnt);
         }
         return true;
     }

@@ -238,38 +238,82 @@ Slashing itself is not implemented.
 - `last_block` stores the last committed block certificate; on startup the
   hash of the `""` granule is compared with its `new_root`.
 
-## 15. Node set state (stake_root)
+## 15. Node set and certificate verification
 
-Everything about validators — who they are, their stake, whether they are
-enabled and active — is consensus data, not application state. It must be
-readable at any height where a certificate has to be verified, so it cannot
-depend on state compaction.
+Nodes stay in the merkle state. There is **no separate `NodeSet` object** and
+no versioned node list: the state root already commits to the node set, and
+`hb.prev_root_hash_1` / `BlockInfo.prev_root` carry that commitment.
 
-A `NodeSet` is a single immutable granule:
+A certificate is verified from three things only:
+
+1. **our own node list** — names, `bls_pk` and stakes, read from our state;
+2. **the signer list of the certificate** (names);
+3. **the trust anchor** — `(node_id, bls_pk)` from the config.
+
+The rules:
 
 ```
-NodeSet { map<NODE_id, { stake, enabled, active }> }
-stake_root = hash(NodeSet)
+for every signer:
+    known locally  -> pk from OUR state, stake from OUR state
+    unknown        -> pk from a fetched map, stake unknown (contributes 0)
+verify the aggregate signature over all signer keys
+quorum: sum of stakes of KNOWN signers > 2/3 of our total stake
+anchor: the config (node_id, bls_pk) must be among the signers
 ```
 
-- every change of a stake or of the flags creates a **new** granule; old ones
-  are never rewritten (a TTL may drop them later, e.g. after a year);
-- the `hb` carries `stake_root` (32 bytes); it changes only when the node set
-  changes, so the hb stays stable across rounds;
-- a certificate reaches it through its `hb`, so verification of any
-  certificate needs no historical state: `cert -> BlockInfo -> hb ->
-  stake_root -> NodeSet -> stakes -> quorum`;
-- the object carries `enabled` and `active`, otherwise the committee cannot
-  be reproduced from `stake_root` alone.
+Two consequences matter:
 
-The object is built from `BlockMetaFull` (`mf`), which already derives the
-node list and stakes from state. After executing a block the node
-materialises the `NodeSet` and writes it **only if a granule with that hash
-does not exist yet** (content-addressed deduplication). The reference is
-published in the next `hb`, never before the granule is written.
+- a forged list cannot help: the pk of a known node is always taken from our
+  own state, and a fake pk for an unknown node cannot produce a valid
+  aggregate without its secret key;
+- a certificate signed by nodes we do not know yet cannot reach quorum, which
+  is correct: from our point of view it is not a certificate.
 
-Nodes themselves remain part of the merkle state for now; `NodeSet` is an
-additional, immutable record of "who could sign at this height".
+If a certificate carries signers we do not know, we may fetch the minimal
+object
+
+```
+map<name, bls_pk>
+```
+
+by its hash, cache it and use it only to verify the aggregate. Stakes and
+trust always come from our own state and the config.
+
+**A failed quorum is not a fork.** If the quorum does not reach 2/3 by our
+view, the likely reason is that we are behind; the answer is to catch up, not
+to declare the sender malicious.
+
+### Trust and identity (why no certificates)
+
+A certificate answers one question: a trusted third party vouches that a public
+key belongs to an entity. The protocol does not need that role:
+
+| certificate role | here |
+|---|---|
+| "key belongs to X" | the state record: `node_create` + owner signature |
+| "the holder owns the key" | proof-of-possession (BLS signature by the key) |
+| "you are on the right network" | the trust anchor `(node_id, bls_pk)` in the config |
+| "the key is revoked" | `node_unstake` / `disable` in the state |
+
+The node registry itself is the certificate: it lives in consensus and is
+verified by everyone, instead of being issued by a centre.
+
+Classic PKI would be harmful here:
+
+- a CA is a single point of trust and compromise, which the model avoids;
+- certificates expire in wall-clock time, while execution must be
+  deterministic (no "now" inside execution);
+- revocation (CRL/OCSP) needs external lookups, while verification must be a
+  function of the state only;
+- two sources of truth about keys would have to be kept in sync.
+
+Certificates remain appropriate outside consensus: TLS for transport, access
+to RPC or the web console, mTLS for operator connections. That is about the
+channel, not about who may sign blocks.
+
+Note on terminology: "certificate" everywhere else in this document means the
+block certificate — a quorum attestation over `BlockInfo`, not an X.509
+certificate. "Certificate chain" means those attestations are hash-linked.
 
 ## 16. Certificate chain
 
@@ -354,12 +398,14 @@ the penalty. Slashing itself is not implemented yet; the evidence format is.
 
 Deliberate compromises, stated openly:
 
-1. **`NodeSet` is one granule.** At ~1000 nodes this is 40–160 KB rewritten
-   on every stake change. Chosen for simplicity; a merkle subtree would fix
-   it later without changing the protocol (the reference stays a hash).
-2. **TTL for old `NodeSet`s** introduces weak subjectivity: certificates
-   older than the retention window are no longer independently verifiable.
-   "Verifiable forever" is not true; "verifiable within retention" is.
+1. **Node set lives in the merkle state.** A separate content-addressed
+   `NodeSet` object was considered and dropped: the state root already commits
+   to the node set, and verification needs only the local set plus the config
+   anchor. A minimal `map<name, bls_pk>` may be fetched on demand when a
+   certificate carries unknown signers.
+2. **Weak subjectivity stays in bootstrap only**: a new node trusts one
+   `(node_id, bls_pk)` from the config. Certificates are not re-verified
+   historically; verification is forward-only.
 3. **Slashing is not implemented** (§19). Equivocation is provable, not yet
    punished.
 4. **JS execution determinism** is verified empirically (matching inner

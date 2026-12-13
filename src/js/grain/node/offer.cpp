@@ -459,8 +459,10 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
         // pass_NodeMsgRSP(rsp.get(), route);
     }
 #ifdef MEMLEAK_CHECK
-    logNode("!!!!!!!!!!!!!! global REF count %d", get_global_refcount());
-    std::vector<std::string> v;
+    // int get_global_refcount()
+
+    // logNode("!!!!!!!!!!!!!! global REF count %d", get_global_refcount());
+    // std::vector<std::string> v;
     // root->print_calcers(v);
     // for (auto &z : v)
     // {

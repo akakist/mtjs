@@ -442,10 +442,12 @@ bool Node::Service::get_stale(const std::string& hash, std::string& out)
 
 void Node::Service::cleanup_stale(int64_t now)
 {
+    int cnt=0;
     for (auto it = stale_cache.begin(); it != stale_cache.end(); ) {
         if (it->second.ts + STALE_TTL_SEC < now) it = stale_cache.erase(it);
         else ++it;
     }
+    logNode("[cleanup stale] %d items",cnt);
 }
 
 #include "CDatabaseLiteNode.h"

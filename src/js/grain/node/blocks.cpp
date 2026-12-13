@@ -1,3 +1,5 @@
+#include "CDatabaseRocksdb.h"
+#include <malloc.h>
 #include "NODE_id.h"
 #include "REF.h"
 #include "blst_cp.h"
@@ -191,6 +193,7 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
 
 }
 
+            extern int get_global_refcount();
 
 void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT>& ba,
                                      const REF_getter<MsgData::attachment_data>& att
@@ -280,6 +283,46 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
     sendEvent(ServiceEnum::BlockStreamer, new bcEvent::StreamBlock(ba, att, this));
 
     prev_block=ba;
+    // Диагностика утечки: раз в 10 эпох и только на n0, чтобы не шуметь.
+    if(this_node_name.container=="n1" && prev_block.valid()
+       && prev_block->blockInfo.valid()
+       && prev_block->blockInfo->heart_beat.valid()
+       && prev_block->blockInfo->heart_beat->new_epoch % 10 == 0)
+    {
+        long rss=0;
+        if(FILE* f=fopen("/proc/self/status","r"))
+        {
+            char line[256];
+            while(fgets(line,sizeof(line),f))
+                if(sscanf(line,"VmRSS: %ld kB",&rss)==1) break;
+            fclose(f);
+        }
+        long heap_mb=0, mmap_mb=0, arena_mb=0;
+#if defined(__GLIBC__)
+        struct mallinfo2 mi = mallinfo2();
+        heap_mb  = (long)(mi.uordblks / 1048576);
+        mmap_mb  = (long)(mi.hblkhd   / 1048576);
+        arena_mb = (long)(mi.arena    / 1048576);
+#endif
+        long mt_mb=0, bc_mb=0, rd_mb=0;
+        if(auto *rodb=dynamic_cast<CDatabaseRocksdb*>(db_state.get()))
+        {
+            std::string v;
+            auto parse=[&](const char* prop, long &out){
+                v.clear();
+                if(rodb->db_ptr->GetProperty(prop,&v)) out=atol(v.c_str())/(1024*1024);
+            };
+            parse("rocksdb.cur-size-all-mem-tables", mt_mb);
+            parse("rocksdb.block-cache-usage", bc_mb);
+            parse("rocksdb.estimate-table-readers-mem", rd_mb);
+        }
+        logNode("MEMSTAT epoch=%lld rss=%ldMB heap=%ldMB mmap=%ldMB arena=%ldMB memtables=%ldMB blockcache=%ldMB readers=%ldMB pool=%zu data_cache=%zu hb_blocks=%zu l_blocks=%zu block_meta=%zu stale_cache=%zu",
+                (long long)prev_block->blockInfo->heart_beat->new_epoch, rss/1024,
+                heap_mb, mmap_mb, arena_mb, mt_mb, bc_mb, rd_mb,
+                transaction_pool.size(), data_cache.size(), hb_blocks.size(),
+                l_blocks.size(), block_meta.size(), stale_cache.size());
+    }
+    hb_blocks.erase(ba->blockInfo->heart_beat->getHash());
     l_blocks.clear();
     block_meta.clear();
     // tx_sent удалён: см. комментарий в hb.cpp
@@ -313,6 +356,41 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
             logNode("commit END: mismatch folded=%s expected=%s -> reload", cur.str().c_str(), expected.str().c_str());
             root=getRoot(db_state.get(),prev_block);
         }
+    }
+
+    // Диагностика утечки: после коммита (когда всё записано и почищено)
+    // перечитываем root из БД и меряем RSS до/после reload и trim.
+    if(this_node_name.container=="n1" && prev_block.valid()
+       && prev_block->blockInfo.valid()
+       && prev_block->blockInfo->heart_beat.valid()
+       && prev_block->blockInfo->heart_beat->new_epoch % 10 == 0)
+    {
+        auto read_rss=[]()->long{
+            long r=0;
+            if(FILE* f=fopen("/proc/self/status","r")) {
+                char line[256];
+                while(fgets(line,sizeof(line),f))
+                    if(sscanf(line,"VmRSS: %ld kB",&r)==1) break;
+                fclose(f);
+            }
+            return r;
+        };
+        long rss2=read_rss();
+        root=getRoot(db_state.get(), prev_block);
+        long rss3=read_rss();
+        malloc_trim(0);
+        long rss4=read_rss();
+        logNode("MEMRELOAD epoch=%lld rss %ld -> %ld (reload root) -> %ld (trim) MB",
+                (long long)prev_block->blockInfo->heart_beat->new_epoch,
+                rss2/1024, rss3/1024, rss4/1024);
+#ifdef MEMLEAK_CHECK
+        {
+            // extern int get_global_refcount();
+            logNode("REFCOUNT-DUMP epoch=%lld begin",
+                    (long long)prev_block->blockInfo->heart_beat->new_epoch);
+            get_global_refcount();
+        }
+#endif
     }
 }
 
@@ -525,13 +603,21 @@ bool Node::Service::ValidateBlockCERT(const MsgData::ValidateBlockCERT* r, const
         return true;
     data_cache_add(r->getHash(),r);
     /// тема догона
-    if(r->blockInfo->heart_beat->new_epoch > prev_block->blockInfo->heart_beat->new_epoch)
+    if(!prev_block.valid())
+    {
+        head_certs[src_node]=r;      // копим head-серты по отправителю
+        /// и взводим таймер для старта догона.
+        sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_SYNC_REQUIRED,NULL,NULL,0.2,this));
+        return true;
+
+    }
+    if(prev_block.valid() && r->blockInfo->heart_beat->new_epoch > prev_block->blockInfo->heart_beat->new_epoch)
     {
         head_certs[src_node]=r;      // копим head-серты по отправителю
         /// и взводим таймер для старта догона.
         sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_SYNC_REQUIRED,NULL,NULL,0.2,this));
     }
-    if(r->blockInfo->heart_beat->new_epoch < prev_block->blockInfo->heart_beat->new_epoch)
+    if(prev_block.valid() && r->blockInfo->heart_beat->new_epoch < prev_block->blockInfo->heart_beat->new_epoch)
     {
         broadcast_MsgEvent_via_broadcaster(prev_block.get(),mf->tree_all_nodes);
     }
