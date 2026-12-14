@@ -3044,6 +3044,12 @@ void JSI_SetInterruptHandler(JSIRuntime *rt, JSIInterruptHandler *cb, void *opaq
     rt->interrupt_opaque = opaque;
 }
 
+void JSI_GetInterruptHandler(JSIRuntime *rt, JSIInterruptHandler **pcb, void **popaque)
+{
+    *pcb = rt->interrupt_handler;
+    *popaque = rt->interrupt_opaque;
+}
+
 void JSI_SetCanBlock(JSIRuntime *rt, BOOL can_block)
 {
     rt->can_block = can_block;

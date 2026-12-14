@@ -12,3 +12,12 @@ static constexpr int64_t MAX_VIEW_TIMEOUT_SEC = 30;   // legacy: больше н
 #ifndef MTJS_VIEW_MAX_TICKS
 #define MTJS_VIEW_MAX_TICKS 10000000LL
 #endif
+
+// Лимит исполнения кода верхнего уровня контракта при загрузке (тики, без газа:
+// загрузка идёт только при промахе кеша, у разных нод по-разному, газом её не
+// списать). Подсчёт тиков детерминирован: свежий контекст, тот же код.
+// 500k тиков ~ 50-70 мс на M-серии; верхний уровень реальных контрактов —
+// единицы тиков (registerMethod/registerView).
+#ifndef MTJS_LOAD_MAX_TICKS
+#define MTJS_LOAD_MAX_TICKS 500000LL
+#endif
