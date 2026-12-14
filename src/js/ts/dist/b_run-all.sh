@@ -11,6 +11,7 @@ TESTS=(
     chk-address.js
     chk-get-user-nonce.js
     chk-mint.js
+    chk-tx-input.js
     chk-rollback.js
     chk-submit-cb.js
     chk-subscribe.js
