@@ -1713,7 +1713,21 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
                 return msg;
     };
     // std::set<REF_getter<data_base>> deteled_granules;
-    err = execute_tx_commands(b, t, j_tx, &deleted_granules);
+    try {
+        err = execute_tx_commands(b, t, j_tx, &deleted_granules);
+    }
+    catch (const std::bad_alloc&) { throw; }   // нехватка ресурсов — не ошибка tx
+    // CommonError — нарушен инвариант ноды (например, порча локального состояния):
+    // не ошибка tx. Блок падает на этой ноде, как и раньше, и она уходит в sync —
+    // иначе ноды с разным состоянием дали бы tx разный результат.
+    catch (const CommonError&) { throw; }
+    catch (const std::exception& e) {
+        // @#887 исключение библиотеки на входе tx не валит блок (триаж P0 #2): tx фейлится
+        // с откатом и газом, блок идёт дальше. Срабатывание = дыра в валидации: закрыть проверкой.
+        logErr2("@#887 execute_transaction: exception in tx %s: %s",
+                base16::encode(tx_id.container).c_str(), e.what());
+        return fail("internal error", t.gasUsed);
+    }
     if (err)
         return fail(*err, t.gasUsed);
 
