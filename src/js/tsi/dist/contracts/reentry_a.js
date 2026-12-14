@@ -1,0 +1,28 @@
+"use strict";
+// chk-gas-reentry: повторный вход в контракт (A→B→A) не должен выключать газ
+// во внешнем кадре A. Каждый via* после возврата из B крутит бесконечный цикл:
+// tx обязан упасть по газу ("interrupted"), а не подвесить ноды.
+registerMethod("spin", function (p, m) {
+    var i = 0;
+    while (true) {
+        i++;
+    }
+});
+registerMethod("noop", function (p, m) { });
+registerView("peek", function (p) { return 1; });
+// A → B.back → A.noop, затем цикл в A
+registerMethod("viaMethod", function (p, m) {
+    callMethod("reentry_b", "back", {});
+    var i = 0;
+    while (true) {
+        i++;
+    }
+});
+// A → B.peekBack → callView(A.peek), затем цикл в A
+registerMethod("viaView", function (p, m) {
+    callMethod("reentry_b", "peekBack", {});
+    var i = 0;
+    while (true) {
+        i++;
+    }
+});
