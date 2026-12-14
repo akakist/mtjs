@@ -29,7 +29,7 @@ std::optional<std::string> Node::Service::execute_mint(yyjson_val *params, b_par
         return "insufficient_privileges";
     }
     int64_t amount=0;
-    auto err=yy_get_int64_t(params,"amount",amount);
+    auto err=yy_get_int64_t(params,"amount",amount,0,INT64_MAX);   // 0 — допустимая граница (chk-mint t3)
     if(err) return err;
 
 
@@ -59,7 +59,7 @@ std::optional<std::string> Node::Service::execute_transfer(yyjson_val *params, b
     MUTEX_INSPECTOR;
 
     int64_t amount = 0;
-    if (auto err = yy_get_int64_t(params, "amount", amount)) return err;
+    if (auto err = yy_get_int64_t(params, "amount", amount, 1, INT64_MAX)) return err;
 
     std::string to_hex;
     if (auto err = yy_get_string(params, "to", to_hex)) return err;
@@ -157,7 +157,7 @@ std::optional<std::string> Node::Service::execute_node_create(yyjson_val *params
     err=yy_get_string(params,"ip",ip); if(err) return err;
     err=yy_get_string(params,"pk_ed",pk_ed); if(err) return err;
     err=yy_get_string(params,"pk_bls",pk_bls); if(err) return err;
-    err=yy_get_int64_t(params,"ttl",ttl); if(err) return err;
+    err=yy_get_int64_t(params,"ttl",ttl,0,MAX_GRANULE_TTL); if(err) return err;
 
     blst_cpp::PublicKey bls;
     bls.deserializeHexStr(pk_bls);
@@ -185,14 +185,14 @@ std::optional<std::string> Node::Service::execute_node_stake(yyjson_val *params,
     auto v = cells::getValuesNoCreateConst(root.get(),db_state.get());
 
     int64_t amount=0;
-    auto err=yy_get_int64_t(params,"amount",amount);
+    auto err=yy_get_int64_t(params,"amount",amount,1,INT64_MAX);
     if(err) return err;
 
     NODE_id node;
     err=yy_get_string(params,"node",node.container);
     if(err) return err;
 
-    auto us = cells::getAddressStateNoCreate(root.get(), db_state.get(),t.senderAddress,t.roll,t.b->hb->block_timestamp);
+    auto us =cells::getAddressStateNoCreate(root.get(), db_state.get(),t.senderAddress,t.roll,t.b->hb->block_timestamp);
     if (!us.valid()) return "if(!us.valid())";
 
     auto n=cells::getNodeNoCreate(root.get(),db_state.get(),node,t.roll,t.b->hb->block_timestamp);
@@ -227,7 +227,7 @@ std::optional<std::string> Node::Service::execute_unstake_node(yyjson_val *param
     MUTEX_INSPECTOR;
     auto v = cells::getValuesNoCreateConst(root.get(),db_state.get());
     int64_t amount=0;
-    auto err=yy_get_int64_t(params,"amount",amount);
+    auto err=yy_get_int64_t(params,"amount",amount,1,INT64_MAX);
     if(err) return err;
     NODE_id node;
     err=yy_get_string(params,"node",node.container);
@@ -363,7 +363,8 @@ std::optional<std::string> Node::Service::execute_contract_deploy(yyjson_val *pa
 
     // ttl обязателен
     int64_t ttl = 0;
-    if (auto e = yy_get_int64_t(params, "ttl", ttl)) return e;
+    // диапазон проверяется ниже (тексты ошибок проверяет chk-ttl)
+    if (auto e = yy_get_int64_t(params, "ttl", ttl, INT64_MIN, INT64_MAX)) return e;
     if (ttl <= 0) return "contract_deploy: ttl must be > 0";
     if (ttl > MAX_GRANULE_TTL) return "contract_deploy: ttl > MAX_TTL";
 
@@ -492,20 +493,17 @@ std::optional<std::string> Node::Service::execute_vote(yyjson_val *params, b_par
     std::string value;
     err = yy_get_string(params, "value", value);
     if (err) return err;
+    // строка остаётся ключом голоса (vhash), в значения пишется число
+    int64_t value_i = 0;
+    err = yy_parse_int64(yyjson_obj_get(params, "value"), "value", value_i, 0, INT64_MAX);
+    if (err) return err;
 
     bool has_ttl = false;
     int64_t ttl = 0;
     {
         auto tv = yyjson_obj_get(params, "ttl");
         if (tv) {
-            if (yyjson_is_num(tv)) {
-                ttl = yyjson_get_sint(tv);
-            } else if (yyjson_is_str(tv)) {
-                try { ttl = std::stoull(yyjson_get_str(tv)); }
-                catch (...) { return "param 'ttl' invalid"; }
-            } else {
-                return "param 'ttl' must be number or string";
-            }
+            if (auto e = yy_parse_int64(tv, "ttl", ttl, 0, MAX_GRANULE_TTL)) return e;
             has_ttl = true;
         }
     }
@@ -528,7 +526,7 @@ std::optional<std::string> Node::Service::execute_vote(yyjson_val *params, b_par
             }
             vote& z = votes->votes[vhash];
             z.param = param;
-            z.value = std::stoull(value);
+            z.value = value_i;
             z.create_time = block_ts.v;
             // ttl снаружи в секундах (как в контрактах/тестах), внутри — мкс
             z.ttl = to_mks(TTL_sec{(int64_t)ttl}).v;
@@ -562,7 +560,7 @@ std::optional<std::string> Node::Service::execute_vote(yyjson_val *params, b_par
             auto vv = cells::getValuesNoCreate(root.get(),db_state.get(),t.roll,t.b->hb->block_timestamp);
             {
                 
-                vv->values[param] = std::stoull(value);
+                vv->values[param] = value_i;
                 if (param == "validator_min_stake")
                     vv->values["validator_min_stake_activated"] = 1;   // активация sybil (getMetaFull — TBD)
             }
@@ -619,11 +617,11 @@ std::optional<std::string> Node::Service::execute_compact(yyjson_val* params, b_
     // Порог считаем внутри tx от block_timestamp: клиент присылает только
     // ретеншен, а само время удаления берётся из блока — у всех нод одно.
     int64_t retention = 0;
-    if (auto e = yy_get_int64_t(params, "retention", retention)) return e;
+    if (auto e = yy_get_int64_t(params, "retention", retention, INT64_MIN, INT64_MAX)) return e;
     if (retention <= 0) return "compact: retention must be > 0 (мкс)";
 
     int64_t max_items = 1000;
-    if (auto e = yy_get_int64_t(params, "max_items", max_items)) return e;
+    if (auto e = yy_get_int64_t(params, "max_items", max_items, INT64_MIN, INT64_MAX)) return e;
     if (max_items <= 0) return "compact: max_items must be > 0";
 
     TIME_mks block_ts = t.b->hb->block_timestamp;
@@ -711,7 +709,7 @@ std::optional<std::string> Node::Service::execute_add_address_key(yyjson_val* pa
 {
     std::string addr_hex; int64_t type = 0; std::string kb_hex, sig_hex;
     if (auto e = yy_get_string(params, "addr", addr_hex)) return e;
-    if (auto e = yy_get_int64_t(params, "type", type)) return e;
+    if (auto e = yy_get_int64_t(params, "type", type, INT64_MIN, INT64_MAX)) return e;   // тип проверяется ниже
     if (auto e = yy_get_string(params, "keybuffer", kb_hex)) return e;
     if (auto e = yy_get_string(params, "sig", sig_hex)) return e;
 
@@ -746,7 +744,7 @@ std::optional<std::string> Node::Service::execute_remove_address_key(yyjson_val*
 {
     std::string addr_hex; int64_t key_id = 0;
     if (auto e = yy_get_string(params, "addr", addr_hex)) return e;
-    if (auto e = yy_get_int64_t(params, "key_id", key_id)) return e;
+    if (auto e = yy_get_int64_t(params, "key_id", key_id, 0, INT64_MAX)) return e;
 
     ADDRESS_id addr; addr.addr = base16::decode(addr_hex);
     auto u = cells::getAddressStateNoCreate(root.get(), db_state.get(),addr,t.roll,t.b->hb->block_timestamp);
@@ -773,7 +771,7 @@ std::optional<std::string> Node::Service::execute_create_address(yyjson_val* par
     std::string addr_hex;
     int64_t ttl;
     if (auto e = yy_get_string(params, "addr", addr_hex)) return e;
-    if (auto e = yy_get_int64_t(params, "ttl", ttl)) return e;
+    if (auto e = yy_get_int64_t(params, "ttl", ttl, 0, MAX_GRANULE_TTL)) return e;
 
     auto addr_bin = base16::decode(addr_hex);
     if (addr_bin.size() != 32) return "addr: must be 32 bytes hex";
@@ -794,7 +792,7 @@ std::optional<std::string> Node::Service::execute_create_address(yyjson_val* par
     yyjson_val* item;
     while ((item = yyjson_arr_iter_next(&it))) {
         int64_t type = 0; std::string kb_hex;
-        if (auto e = yy_get_int64_t(item, "type", type)) return e;
+        if (auto e = yy_get_int64_t(item, "type", type, INT64_MIN, INT64_MAX)) return e;   // тип проверяется ниже
         if (auto e = yy_get_string(item, "keybuffer", kb_hex)) return e;
         auto kb = base16::decode(kb_hex);
         if (type != KEY_ED25519 && type != KEY_SECP256K1 && type != KEY_P256)

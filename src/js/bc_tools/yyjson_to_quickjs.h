@@ -7,6 +7,7 @@
 #include <vector>
 #include <optional>
 #include "bigint.h"
+#include "yy_strict.h"
 
 /**
  * @brief Класс для конвертации xyjson::Value в JSValue для QuickJS
@@ -104,20 +105,11 @@ inline std::optional<std::string> yy_get_string(yyjson_val *params, const char *
     return std::nullopt;
 
 }
-inline std::optional<std::string> yy_get_int64_t(yyjson_val *params, const char *key, int64_t& out)
+/// Целый параметр tx в [lo, hi]; правила разбора — yy_parse_int64 (yy_strict.h).
+inline std::optional<std::string> yy_get_int64_t(yyjson_val *params, const char *key, int64_t& out,
+                                                 int64_t lo, int64_t hi)
 {
-    auto _name=yyjson_obj_get(params,key);
-    if(!_name)
-        return "param '"+(std::string)key+"' must be specified";
-
-    if(yyjson_is_str(_name))
-        out=std::stoull(yyjson_get_str(_name));
-    else if(yyjson_is_num(_name))
-        out=yyjson_get_sint(_name);
-    else return "'"+(std::string)key+"' must be string or num";
-
-    return std::nullopt;
-
+    return yy_parse_int64(yyjson_obj_get(params,key), key, out, lo, hi);
 }
 
 #endif // XYJSON_TO_QUICKJS_HPP

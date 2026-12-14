@@ -2,6 +2,7 @@
 #include "md_Base.h"
 #include "s_ed.h"
 #include "yyjson.h"
+#include "yy_strict.h"
 #include <optional>
 #include "ADDRESS_id.h"
 namespace MsgData
@@ -58,21 +59,7 @@ namespace MsgData
             auto root=yyjson_doc_get_root(doc);
             if(!root)
                 return "yyjson: !root";
-            auto v=yyjson_obj_get(root,"nonce");
-            if(!v)
-                return "yyjson: omitted nonce";
-            if(yyjson_is_num(v))
-            {
-                nonce=yyjson_get_sint(v);
-                return std::nullopt;
-            }
-            else if(yyjson_is_str(v))
-            {
-                nonce=atoll(yyjson_get_str(v));
-                return std::nullopt;
-            }
-            else return "yyjson: nonce must be string or num";
-            return std::nullopt;
+            return yy_parse_int64(yyjson_obj_get(root,"nonce"), "nonce", nonce, 0, INT64_MAX);
         }
         std::optional<std::string> getValueLimit(int64_t & gasLimit)
         {

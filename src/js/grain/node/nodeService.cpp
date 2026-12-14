@@ -1617,9 +1617,9 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
     yyjson_val *j_tx = yyjson_obj_get(jroot, "tx");
     if (!j_tx)
         throw CommonError("if(!j_tx)");
-    auto err = yy_get_int64_t(jroot, "value", value);
-    if (!err) err = yy_get_int64_t(jroot, "gasLimit", gasLimitTokens);   // в токенах
-    if (!err) err = yy_get_int64_t(jroot, "priority", priority);
+    auto err = yy_get_int64_t(jroot, "value", value, 0, INT64_MAX);
+    if (!err) err = yy_get_int64_t(jroot, "gasLimit", gasLimitTokens, 0, INT64_MAX);   // в токенах
+    if (!err) err = yy_get_int64_t(jroot, "priority", priority, 0, 99);
     if (err)
     {
         b.emit_tx_cmd(tx_id, "error", EmitObj().s("error", *err).pack());

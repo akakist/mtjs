@@ -1,0 +1,52 @@
+#pragma once
+// Строгий разбор целых из JSON tx (вход от клиента/пира).
+// Не бросает: плохой вход — это ошибка tx, а не падение блока.
+#include <yyjson.h>
+#include <charconv>
+#include <cstdint>
+#include <optional>
+#include <string>
+
+/// int64 в [lo, hi] из JSON-значения v (key — только для текста ошибки).
+/// Принимается: целое JSON-число или каноническая десятичная строка
+/// ("0" или "-?[1-9][0-9]*"). Дробные, экспонента, пробелы, "+", "-0",
+/// ведущие нули и выход за int64 — ошибка.
+inline std::optional<std::string> yy_parse_int64(yyjson_val* v, const char* key, int64_t& out,
+                                                 int64_t lo, int64_t hi)
+{
+    const std::string k(key);
+    if (!v)
+        return "param '" + k + "' must be specified";
+
+    int64_t x = 0;
+    if (yyjson_is_sint(v))
+        x = yyjson_get_sint(v);
+    else if (yyjson_is_uint(v))
+    {
+        uint64_t u = yyjson_get_uint(v);
+        if (u > (uint64_t)INT64_MAX)
+            return "'" + k + "' out of int64 range";
+        x = (int64_t)u;
+    }
+    else if (yyjson_is_str(v))
+    {
+        const char* s = yyjson_get_str(v);
+        size_t n = yyjson_get_len(v);
+        size_t i = (n && s[0] == '-') ? 1 : 0;
+        bool canon = n > i && (s[i] != '0' || n == i + 1) && !(i == 1 && s[1] == '0');
+        for (size_t j = i; canon && j < n; j++)
+            if (s[j] < '0' || s[j] > '9') canon = false;
+        if (!canon)
+            return "'" + k + "' must be a decimal integer";
+        auto r = std::from_chars(s, s + n, x);
+        if (r.ec != std::errc() || r.ptr != s + n)
+            return "'" + k + "' out of int64 range";
+    }
+    else
+        return "'" + k + "' must be an integer (number or decimal string)";
+
+    if (x < lo || x > hi)
+        return "'" + k + "' must be in [" + std::to_string(lo) + ", " + std::to_string(hi) + "]";
+    out = x;
+    return std::nullopt;
+}
