@@ -30,7 +30,8 @@ CallContext* get_call_context(JSIContext* ctx) {
 }
 
 ExecContext* require_ctx__1(JSIContext* ctx) {
-    auto* c = (CallContext*)JSI_GetContextOpaque(ctx);
+    // в опаке контекста — только ExecContext* (Tx/TxView/Query) или nullptr
+    auto* c = (ExecContext*)JSI_GetContextOpaque(ctx);
     if (!c) {
         JSI_ThrowTypeError(ctx, "no call context");
         return nullptr;

@@ -6,6 +6,7 @@
 #include "CallStack.h"
 #include "ContractHost.h"
 #include "contract_constants.h"
+#include "commonError.h"
 #include "convert.h"
 #include "contract_api.h"
 #include "t_params.h"
@@ -128,7 +129,14 @@ JSIValue ContractContext::call_method(Cellable* root,const std::string& method_n
 
     if (saved) {
         MUTEX_INSPECTOR;
-        auto* parent = (TxContext*)saved;
+        // родитель метода — всегда tx (callMethod разрешён только из tx,
+        // внешний вызов ставит свой TxContext); иначе emits ушли бы не туда
+        auto* pe = (ExecContext*)saved;
+        if (pe->mode != ExecContext::Mode::Tx) {
+            JSI_FreeValue(ctx, r);
+            throw CommonError("@#888 call_method: parent call context is not a tx");
+        }
+        auto* parent = static_cast<TxContext*>(pe);
         parent->emits.insert(parent->emits.end(), call_ctx->emits.begin(), call_ctx->emits.end());
     }
 
