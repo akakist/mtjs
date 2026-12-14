@@ -36,6 +36,7 @@
 #include "TestGranuleIO.h"
 #include "ContractHost.h"
 #include "convert.h"
+#include "jsi_pack.h"
 using json = nlohmann::json;
 
 
@@ -335,16 +336,20 @@ static bool run_transactions(JSIRuntime* rt, JSIContext* runner_ctx, TestCase& t
             TestMsgSource msg_src(tx.msg);
             CONTRACT_id caller;
             JSIValue result;
+            std::string result_packed;
+            bool ok = false;
             if (is_view) {
                 JSIValue vparams = json_to_jsi(cc->ctx, cmd.params);
-                result = cc->call_view(NULL,cmd.method, vparams, &msg_src,
-                                                call_ctx->call_stack, host, 5, call_ctx->now);
+                std::string vparams_packed = pack_jsi(cc->ctx, vparams);
                 JSI_FreeValue(cc->ctx, vparams);
+                ok = cc->call_view(NULL,cmd.method, vparams_packed, &result_packed, &msg_src,
+                                                call_ctx->call_stack, host, 5, call_ctx->now);
             } else {
-                result = cc->call_method(NULL, cmd.method, cmd.params, &msg_src,
+                ok = cc->call_method(NULL, cmd.method, cmd.params, &result_packed, &msg_src,
                                                   call_ctx->call_stack, host, NULL,
                                                   caller, &fees, &deleted_granules, call_ctx->now);
             }
+            result = ok ? unpack_jsi(cc->ctx, result_packed) : JSI_EXCEPTION;
             JSI_SetContextOpaque(cc->ctx, saved_opaque);
             
             std::vector<jsiEvent> cmd_emits = call_ctx->emits;

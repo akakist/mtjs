@@ -238,7 +238,9 @@ void pack_bigint(JSIContext* ctx, JSIValueConst val, outBuffer& o) {
 }
 
 std::string granule_pack(JSIContext* ctx, JSIValueConst val, int compression) {
-    std::string packed = pack_jsi(ctx, val);
+    return granule_from_packed(pack_jsi(ctx, val), compression);
+}
+std::string granule_from_packed(const std::string& packed, int compression) {
     std::string out;
     if (compression == FMT_ZSTD)      { out.push_back((char)FMT_ZSTD); out += zstd_compress(packed); }
     else if (compression == FMT_LZ4)  { out.push_back((char)FMT_LZ4);  out += lz4_compress_payload(packed); }

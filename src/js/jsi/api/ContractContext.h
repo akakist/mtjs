@@ -57,27 +57,34 @@ struct ContractContext : public Refcountable {
         return true;
     }
 
+    // Значения через границу контракта — только байтами (pack_jsi): params
+    // разбираются, а результат упаковывается внутри вызова, под его газом/тиками.
+    // result_packed == nullptr -> результат не нужен.
+    // false -> исключение выставлено в ctx этого контракта.
+
     // method: msg есть, газ есть, roll есть
-    JSIValue call_method(Cellable* root, const std::string& method_name,
+    bool call_method(Cellable* root, const std::string& method_name,
                              const std::string& params_packed,
+                             std::string* result_packed,
                              IMsgSource* msg_source,
                              CallStack* call_stack,
                               ContractHost* host, Rollback* roll,
                              const CONTRACT_id& caller, FeesSnapshot* fees,
                              std::set<REF_getter<data_base>> * deleted_granule, TIME_mks block_timestamp);
 
-    // view: msg НЕТ, газа НЕТ, roll НЕТ (read-only)
-    // view: msg НЕТ, газа НЕТ, roll НЕТ (read-only). timeout_sec — лимит времени.
-    JSIValue call_view(Cellable* root,const std::string& view_name,
-                             const JSIValue& params,
+    // view: msg родителя, газ из values, roll НЕТ (read-only)
+    bool call_view(Cellable* root,const std::string& view_name,
+                             const std::string& params_packed,
+                             std::string* result_packed,
                              IMsgSource* msg_source,
                              CallStack* call_stack,
                               ContractHost* host,
                              int64_t timeout_sec = 5,
                              TIME_mks block_timestamp = TIME_mks{});
     // query: reader-only, без газа, now сэмплируется на входе
-    JSIValue call_query(Cellable* root, const std::string& query_name,
-                             const JSIValue& params,
+    bool call_query(Cellable* root, const std::string& query_name,
+                             const std::string& params_packed,
+                             std::string* result_packed,
                              CallStack* call_stack,
                               ContractHost* host,
                              TIME_mks now,

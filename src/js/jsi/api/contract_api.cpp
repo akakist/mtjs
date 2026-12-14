@@ -516,13 +516,13 @@ JSIValue jsi_callMethod(JSIContext* ctx, JSIValueConst, int argc, JSIValueConst*
         std::string params_packed = pack_jsi(ctx, argv[2]);
         void* prev = JSI_GetContextOpaque(cc->ctx);      // nullptr (простой) или ExecContext* (повторный вход)
         JSI_SetContextOpaque(cc->ctx, call);             // CallContext* caller
-        JSIValue r = cc->call_method(call->root, method_name, params_packed, call->msg_source, 
+        std::string result_packed;
+        bool ok = cc->call_method(call->root, method_name, params_packed, &result_packed, call->msg_source,
                                                call->call_stack, call->host, call->roll, call->contract->name,call->fees,call->deleted_granules, call->now);
         JSI_SetContextOpaque(cc->ctx, prev);             // восстановить
-        if (JSI_IsException(r)) { print_exception(cc->ctx); JSI_FreeValue(cc->ctx, r); return JSI_EXCEPTION; }
-        JSIValue r_caller = convert_value(cc->ctx, ctx, r);
-        JSI_FreeValue(cc->ctx, r);
-        return r_caller;
+        if (!ok) { print_exception(cc->ctx); return JSI_EXCEPTION; }
+        // результат упакован вызванным (под его газом), разбираем в своём контексте
+        return unpack_jsi(ctx, result_packed);
     } catch (const std::bad_alloc&) { return JSI_ThrowOutOfMemory(ctx); }
     catch (const std::exception& e) { return JSI_ThrowInternalError(ctx, "callMethod: %s", e.what()); }
     catch (...) { return JSI_ThrowInternalError(ctx, "callMethod: unknown C++ exception"); }
@@ -567,15 +567,16 @@ JSIValue jsi_callQuery(JSIContext* ctx, JSIValueConst, int argc, JSIValueConst* 
         if (contract_name.container.empty() || query_name.empty()) return JSI_EXCEPTION;
         auto cc = call->host->get_contract(call->root, contract_name);
         if (!cc.valid()) return JSI_ThrowTypeError(ctx, "contract not found: %s", contract_name.container.c_str());
+        // params — байтами: объект этого рантайма в чужой рантайм не передаём
+        std::string params_packed = pack_jsi(ctx, argv[2]);
         void* prev = JSI_GetContextOpaque(cc->ctx);
         JSI_SetContextOpaque(cc->ctx, call);
-        JSIValue r = cc->call_query(call->root, query_name, argv[2], call->call_stack, call->host,
+        std::string result_packed;
+        bool ok = cc->call_query(call->root, query_name, params_packed, &result_packed, call->call_stack, call->host,
                                              call->now, call->block_timestamp);
         JSI_SetContextOpaque(cc->ctx, prev);
-        if (JSI_IsException(r)) { print_exception(cc->ctx); JSI_FreeValue(cc->ctx, r); return JSI_EXCEPTION; }
-        JSIValue r_caller = convert_value(cc->ctx, ctx, r);
-        JSI_FreeValue(cc->ctx, r);
-        return r_caller;
+        if (!ok) { print_exception(cc->ctx); return JSI_EXCEPTION; }
+        return unpack_jsi(ctx, result_packed);
     } catch (const std::bad_alloc&) { return JSI_ThrowOutOfMemory(ctx); }
     catch (const std::exception& e) { return JSI_ThrowInternalError(ctx, "callQuery: %s", e.what()); }
     catch (...) { return JSI_ThrowInternalError(ctx, "callQuery: unknown C++ exception"); }
@@ -603,14 +604,15 @@ JSIValue jsi_callView(JSIContext* ctx, JSIValueConst, int argc, JSIValueConst* a
         }
         auto cc = call->host->get_contract(call->root, contract_name);
         if (!cc.valid()) return JSI_ThrowTypeError(ctx, "contract not found: %s", contract_name.container.c_str());
+        // params — байтами: объект этого рантайма в чужой рантайм не передаём
+        std::string params_packed = pack_jsi(ctx, argv[2]);
         void* prev = JSI_GetContextOpaque(cc->ctx);
         JSI_SetContextOpaque(cc->ctx, call);
-        JSIValue r = cc->call_view(call->root, view_name, argv[2], call->msg_source, call->call_stack, call->host, timeout_sec, call->now);
+        std::string result_packed;
+        bool ok = cc->call_view(call->root, view_name, params_packed, &result_packed, call->msg_source, call->call_stack, call->host, timeout_sec, call->now);
         JSI_SetContextOpaque(cc->ctx, prev);
-        if (JSI_IsException(r)) { print_exception(cc->ctx); JSI_FreeValue(cc->ctx, r); return JSI_EXCEPTION; }
-        JSIValue r_caller = convert_value(cc->ctx, ctx, r);
-        JSI_FreeValue(cc->ctx, r);
-        return r_caller;
+        if (!ok) { print_exception(cc->ctx); return JSI_EXCEPTION; }
+        return unpack_jsi(ctx, result_packed);
     } catch (const std::bad_alloc&) { return JSI_ThrowOutOfMemory(ctx); }
     catch (const std::exception& e) { return JSI_ThrowInternalError(ctx, "callView: %s", e.what()); }
     catch (...) { return JSI_ThrowInternalError(ctx, "callView: unknown C++ exception"); }

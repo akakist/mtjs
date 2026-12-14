@@ -20,6 +20,8 @@ JSIValue    unpack_jsi(JSIContext* ctx, const std::string& bytes);
 // формат: 0=CPY, 1=ZSTD
 int         parse_compression(JSIContext* ctx, JSIValueConst v);
 std::string granule_pack(JSIContext* ctx, JSIValueConst val, int compression);
+// уже упакованное pack_jsi значение -> формат гранулы [fmt][...]
+std::string granule_from_packed(const std::string& packed, int compression);
 JSIValue    granule_unpack(JSIContext* ctx, const std::string& container);
 
 // BigInt -> outBuffer напрямую (i128_put, без тега)

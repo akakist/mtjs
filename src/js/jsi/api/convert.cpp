@@ -99,10 +99,6 @@ std::string serialize_value(JSIContext* ctx, JSIValueConst val, int depth)
     return "<unknown>";
 }
 
-bool is_serializable(const std::string& s) {
-    return s.find('<') == std::string::npos;
-}
-
 json json_from_jsi(JSIContext* ctx, JSIValueConst val) 
 {
     if (JSI_IsNull(val)) return nullptr;
@@ -191,19 +187,4 @@ JSIValue json_to_jsi(JSIContext* ctx, const json& j)
         return obj;
     }
     return JSI_ThrowTypeError(ctx, "unsupported json type");
-}
-
-JSIValue convert_value(JSIContext* from_ctx, JSIContext* to_ctx, JSIValueConst val) {
-    std::string s = serialize_value(from_ctx, val);
-    if (!is_serializable(s)) {
-        return JSI_ThrowTypeError(to_ctx, "cannot convert value: %s", s.c_str());
-    }
-    std::string wrapped = "(" + s + ")";
-    JSIValue result = JSI_Eval(to_ctx, wrapped.c_str(), wrapped.size(),
-                             "<convert>", JSI_EVAL_TYPE_GLOBAL);
-    if (JSI_IsException(result)) {
-        std::cerr << "convert_value failed, source: [" << wrapped << "]" << std::endl;
-        print_exception(to_ctx);
-    }
-    return result;
 }
