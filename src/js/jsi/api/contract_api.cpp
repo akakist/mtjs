@@ -157,13 +157,29 @@ JSIValue js_blake2b_hex(JSIContext* ctx, JSIValueConst, int argc, JSIValueConst*
     auto hex = base16::encode(h.container);
     return JSI_NewStringLen(ctx, hex.data(), hex.size());
 }
+// register*: только код верхнего уровня (загрузка контракта) — это единственный
+// момент, когда JS идёт без контекста вызова (опак контекста — nullptr).
+// ContractContext берётся из опака рантайма (см. ContractContext::create__).
+static ContractContext* require_loading_contract(JSIContext* ctx, const char* fn) {
+    if (JSI_GetContextOpaque(ctx)) {
+        JSI_ThrowTypeError(ctx, "%s: only at top level", fn);
+        return nullptr;
+    }
+    auto* cc = (ContractContext*)JSI_GetRuntimeOpaque(JSI_GetRuntime(ctx));
+    if (!cc) {
+        JSI_ThrowTypeError(ctx, "no contract context");
+        return nullptr;
+    }
+    return cc;
+}
+
 JSIValue jsi_registerMethod(JSIContext* ctx, JSIValueConst, int argc, JSIValueConst* argv) {
     MUTEX_INSPECTOR;
     try {
         if (argc < 2 || !JSI_IsString(argv[0]) || !JSI_IsFunction(ctx, argv[1]))
             return JSI_ThrowTypeError(ctx, "registerMethod(name, fn)");
-        ContractContext* cc = (ContractContext*)JSI_GetContextOpaque(ctx);
-        if (!cc) return JSI_ThrowTypeError(ctx, "no contract context");
+        ContractContext* cc = require_loading_contract(ctx, "registerMethod");
+        if (!cc) return JSI_EXCEPTION;
         JSIScope<20,20> scope(ctx);
         auto name = scope.toStdString(argv[0]);
         if (name.empty()) return JSI_EXCEPTION;
@@ -179,8 +195,8 @@ JSIValue jsi_registerQuery(JSIContext* ctx, JSIValueConst, int argc, JSIValueCon
     try {
         if (argc < 2 || !JSI_IsString(argv[0]) || !JSI_IsFunction(ctx, argv[1]))
             return JSI_ThrowTypeError(ctx, "registerQuery(name, fn)");
-        ContractContext* cc = (ContractContext*)JSI_GetContextOpaque(ctx);
-        if (!cc) return JSI_ThrowTypeError(ctx, "no contract context");
+        ContractContext* cc = require_loading_contract(ctx, "registerQuery");
+        if (!cc) return JSI_EXCEPTION;
         JSIScope<20,20> scope(ctx);
         auto name = scope.toStdString(argv[0]);
         if (name.empty()) return JSI_EXCEPTION;
@@ -196,8 +212,8 @@ JSIValue jsi_registerView(JSIContext* ctx, JSIValueConst, int argc, JSIValueCons
     try {
         if (argc < 2 || !JSI_IsString(argv[0]) || !JSI_IsFunction(ctx, argv[1]))
             return JSI_ThrowTypeError(ctx, "registerView(name, fn)");
-        ContractContext* cc = (ContractContext*)JSI_GetContextOpaque(ctx);
-        if (!cc) return JSI_ThrowTypeError(ctx, "no contract context");
+        ContractContext* cc = require_loading_contract(ctx, "registerView");
+        if (!cc) return JSI_EXCEPTION;
         JSIScope<20,20> scope(ctx);
         auto name = scope.toStdString(argv[0]);
         if (name.empty()) return JSI_EXCEPTION;
@@ -497,7 +513,7 @@ JSIValue jsi_callMethod(JSIContext* ctx, JSIValueConst, int argc, JSIValueConst*
         auto cc = call->host->get_contract(call->root,contract_name);
         if (!cc.valid()) return JSI_ThrowTypeError(ctx, "contract not found: %s", contract_name.container.c_str());
         std::string params_packed = pack_jsi(ctx, argv[2]);
-        void* prev = JSI_GetContextOpaque(cc->ctx);      // ContractContext* (или nullptr)
+        void* prev = JSI_GetContextOpaque(cc->ctx);      // nullptr (простой) или ExecContext* (повторный вход)
         JSI_SetContextOpaque(cc->ctx, call);             // CallContext* caller
         JSIValue r = cc->call_method(call->root, method_name, params_packed, call->msg_source, 
                                                call->call_stack, call->host, call->roll, call->contract->name,call->fees,call->deleted_granules, call->now);

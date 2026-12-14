@@ -45,7 +45,15 @@ struct ContractContext : public Refcountable {
         JSI_SetMaxStackSize(rt, MAX_CONTRACT_STACK);
         ctx = JSI_NewContext(rt);
         if (!ctx) { JSI_FreeRuntime(rt); rt = nullptr; return false; }
-        JSI_SetContextOpaque(ctx, this);
+        // ContractContext — в опаке РАНТАЙМА (у контракта свой рантайм, 1:1).
+        // Опак КОНТЕКСТА — только ExecContext* текущего вызова, иначе nullptr
+        // (загрузка, простой). Раньше там лежал и ContractContext*, и ExecContext*,
+        // а API приводило void* вслепую: register* внутри метода писал в TxContext,
+        // getGranule на верхнем уровне читал ContractContext как ExecContext.
+        // (Опак рантайма занимают и std-обработчики qjsi, jsi_std_init_handlers —
+        // для рантаймов контрактов их не включать.)
+        JSI_SetRuntimeOpaque(rt, this);
+        JSI_SetContextOpaque(ctx, nullptr);
         return true;
     }
 
