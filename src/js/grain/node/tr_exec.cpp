@@ -367,11 +367,14 @@ std::optional<std::string> Node::Service::execute_contract_deploy(yyjson_val *pa
     if (ttl <= 0) return "contract_deploy: ttl must be > 0";
     if (ttl > MAX_GRANULE_TTL) return "contract_deploy: ttl > MAX_TTL";
 
-    auto n = cells::getContractOrCreate(root.get(), db_state.get(), cn, t.roll,t.b->hb->block_timestamp);
-
     std::string src;
     err = yy_get_string(params, "src", src);
     if (err) return err;
+    // исходник должен загружаться (компиляция + верхний уровень под бюджетом тиков):
+    // иначе каждый вызов контракта сжигал бы бюджет на каждой ноде бесплатно
+    if (auto e = contractHost->check_source(cn, src)) return e;
+
+    auto n = cells::getContractOrCreate(root.get(), db_state.get(), cn, t.roll,t.b->hb->block_timestamp);
 
     {
         n->src = src;
@@ -458,6 +461,8 @@ std::optional<std::string> Node::Service::execute_contract_update(yyjson_val *pa
     std::string src;
     err=yy_get_string(params,"src",src);
     if(err) return err;
+    // та же проверка, что в contract_deploy
+    if (auto e = contractHost->check_source(cn, src)) return e;
 
     {
         
