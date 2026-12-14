@@ -158,47 +158,57 @@ bool Node::Service::on_startService(const systemEvent::startService *)
     return true;
 }
 #include "tools_mt.h"
+/// Допуск tx в пул: JSON, sender (hex), key_id, подпись ключом из состояния.
+/// Общий для клиента (AddTxREQ) и пира (GetTxRSP). Вход чужой — не бросает.
+/// tx не меняет: объект пира может быть общим с другими нодами процесса.
+std::optional<std::string> Node::Service::check_tx_admission(const REF_getter<MsgData::TX>& tx,
+                                                             ADDRESS_id* sender_out, uint64_t* key_id_out)
+{
+    MUTEX_INSPECTOR;
+    auto hash = tx->getHash();
+    auto xroot=root;
+    yyjson_doc* doc = yyjson_read(tx->tx_body.data(), tx->tx_body.size(), 0);
+    if (!doc) return "tx_body: invalid json";
+
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    yyjson_val *sv = root ? yyjson_obj_get(root, "sender") : nullptr;
+    yyjson_val *ki = root ? yyjson_obj_get(root, "key_id") : nullptr;
+    std::string sender_hex;
+    if (sv && yyjson_is_str(sv)) sender_hex = yyjson_get_str(sv);
+    int64_t key_id = -1;
+    if (ki && yyjson_is_num(ki)) key_id = yyjson_get_sint(ki);
+    yyjson_doc_free(doc);
+
+    ADDRESS_id senderAddress;
+    if (sender_hex.empty())
+        return "sender required";
+    if (auto e = yy_decode_hex(sender_hex, "sender", senderAddress.addr, 0))
+        return e;
+    auto u = cells::getAddressStateNoCreateConst(xroot.get(),db_state.get(), senderAddress);
+    if (!u.valid()) return "sender address not found";
+    if (key_id < 0) return "key_id required";
+    auto k = u->getKey((uint64_t)key_id);
+    if (!k) return "key_id not found";
+    if (!verify(*k, tx->sig_ed_bin, hash.container)) return "verify failed";
+
+    if (sender_out) *sender_out = senderAddress;
+    if (key_id_out) *key_id_out = (uint64_t)key_id;
+    return std::nullopt;
+}
+
 bool Node::Service::AddTxREQ(const bcEvent::AddTxREQ *e)
 {
     MUTEX_INSPECTOR;
-    std::optional<std::string> err;
     auto hash = e->tx->getHash();
-    auto xroot=root;
-    yyjson_doc* doc = yyjson_read(e->tx->tx_body.data(), e->tx->tx_body.size(), 0);
-    if (!doc) { err = "tx_body: invalid json"; }
-    else {
-        yyjson_val *root = yyjson_doc_get_root(doc);
-        yyjson_val *sv = root ? yyjson_obj_get(root, "sender") : nullptr;
-        yyjson_val *ki = root ? yyjson_obj_get(root, "key_id") : nullptr;
-        std::string sender_hex;
-        if (sv && yyjson_is_str(sv)) sender_hex = yyjson_get_str(sv);
-        int64_t key_id = -1;
-        if (ki && yyjson_is_num(ki)) key_id = yyjson_get_sint(ki);
-
-        if (!sender_hex.empty()) {
-            ADDRESS_id senderAddress;
-            senderAddress.addr = base16::decode(sender_hex);
-            auto u = cells::getAddressStateNoCreateConst(xroot.get(),db_state.get(), senderAddress);
-            if (!u.valid()) { err = "sender address not found"; }
-            else if (key_id < 0) { err = "key_id required"; }
-            else {
-                auto k = u->getKey((uint64_t)key_id);
-                if (!k) { err = "key_id not found"; }
-                else if (!verify(*k, e->tx->sig_ed_bin, hash.container)) { err = "verify failed"; }
-                else {
-                    e->tx->sender_addr = senderAddress;
-                    e->tx->sender_key_id = (uint64_t)key_id;
-                    e->tx->sender_resolved = true;
-                }
-            }
-        } else {
-            err = "sender required";
-        }
-        yyjson_doc_free(doc);
-    }
+    ADDRESS_id senderAddress;
+    uint64_t key_id = 0;
+    auto err = check_tx_admission(e->tx, &senderAddress, &key_id);
 
     if (!err)
     {
+        e->tx->sender_addr = senderAddress;
+        e->tx->sender_key_id = key_id;
+        e->tx->sender_resolved = true;
         transaction_pool.insert_or_assign(hash, e->tx);
 
         // Прямой push лидеру по его IP (не ждём GetTxREQ: нода может
