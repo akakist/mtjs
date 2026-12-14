@@ -4,6 +4,16 @@
 #include "ContractContext.h"
 #include "convert.h"
 #include "contract_api.h"
+#include "contract_constants.h"
+
+namespace {
+    // Бюджет тиков для кода верхнего уровня (см. MTJS_LOAD_MAX_TICKS).
+    struct LoadInterrupt { int64_t ticks_left = MTJS_LOAD_MAX_TICKS; };
+    int load_interrupt_handler(JSIRuntime*, void* opaque) {
+        LoadInterrupt* li = (LoadInterrupt*)opaque;
+        return --li->ticks_left <= 0 ? 1 : 0;
+    }
+}
 
 REF_getter<ContractContext> ContractHost::load_contract(Cellable* root, const CONTRACT_id& name) {
     auto it = contract_cache.find(name);
@@ -37,7 +47,13 @@ REF_getter<ContractContext> ContractHost::load_contract(Cellable* root, const CO
         JSI_EVAL_FLAG_STRICT | JSI_EVAL_TYPE_GLOBAL | JSI_EVAL_FLAG_COMPILE_ONLY);
     if (JSI_IsException(compiled)) { print_exception(cc->ctx); return nullptr; }
 
+    // Код верхнего уровня — под бюджетом тиков: иначе while(true){} в теле
+    // контракта подвешивает каждую ноду, которая его загружает. Рантайм свежий,
+    // прежнего обработчика нет — после eval просто снимаем свой.
+    LoadInterrupt li;
+    JSI_SetInterruptHandler(cc->rt, load_interrupt_handler, &li);
     JSIValue result = JSI_EvalFunction(cc->ctx, compiled);
+    JSI_SetInterruptHandler(cc->rt, nullptr, nullptr);
     if (JSI_IsException(result)) {
         print_exception(cc->ctx);
         JSI_FreeValue(cc->ctx, result);
