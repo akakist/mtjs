@@ -806,8 +806,11 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
         if (ki2 && yyjson_is_num(ki2)) key_id = yyjson_get_sint(ki2);
 
         ADDRESS_id senderAddress;
-        if (!sender_hex.empty()) {
-            senderAddress.addr = base16::decode(sender_hex);
+        if (sender_hex.empty())
+            t_err= "sender address not specified";
+        else
+            t_err = yy_decode_hex(sender_hex, "sender", senderAddress.addr, 0);   // мусор — ошибка tx
+        if (!t_err) {
             auto uu = cells::getAddressStateNoCreateConst(root.get(), db_state.get(),senderAddress);
             if (!uu.valid()) { t_err = "sender address not found"; }
             else if (key_id < 0) { t_err = "key_id required"; }
@@ -816,8 +819,6 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
                 if (!k) { t_err = "key_id not found"; }
                 else if (!verify(*k, tt->sig_ed_bin, tt->getHash().container)) { t_err = "verify failed"; }
             }
-        } else {
-            t_err= "sender address not specified";
         }
         if (!t_err)
         {
@@ -831,9 +832,9 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
             if (!t_err)
             {
                 int64_t nonce;
-                auto err=tt->getNonce(nonce);
-                if(err) throw CommonError(*err);
-                if (u->getNonce() + pending_nonce[senderAddress] != nonce)
+                // плохой nonce — ошибка tx, а не падение блока
+                t_err=tt->getNonce(nonce);
+                if (!t_err && u->getNonce() + pending_nonce[senderAddress] != nonce)
                 {
                     logNode("invalid nonce, expected %lld got %lld", u->getNonce() + pending_nonce[senderAddress], nonce);
                     t_err = "invalid nonce";
@@ -1615,10 +1616,11 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
     int64_t gasLimitTokens = 0, priority = 0, value = 0;
     yyjson_val *jroot = yyjson_doc_get_root(tx->doc);
     yyjson_val *j_tx = yyjson_obj_get(jroot, "tx");
-    if (!j_tx)
-        throw CommonError("if(!j_tx)");
-    auto err = yy_get_int64_t(jroot, "value", value, 0, INT64_MAX);
-    if (!err) err = yy_get_int64_t(jroot, "gasLimit", gasLimitTokens, 0, INT64_MAX);   // в токенах
+    // tx без списка команд — ошибка tx, а не падение блока
+    std::optional<std::string> err;
+    if (!j_tx) err = "param 'tx' must be specified";
+    if (!err) err = yy_get_int64_t(jroot, "value", value, 0, INT64_MAX);
+    if (!err) err =yy_get_int64_t(jroot, "gasLimit", gasLimitTokens, 0, INT64_MAX);   // в токенах
     if (!err) err = yy_get_int64_t(jroot, "priority", priority, 0, 99);
     if (err)
     {

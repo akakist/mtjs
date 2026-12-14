@@ -65,7 +65,7 @@ std::optional<std::string> Node::Service::execute_transfer(yyjson_val *params, b
     if (auto err = yy_get_string(params, "to", to_hex)) return err;
 
     ADDRESS_id to_addr;
-    to_addr.addr = base16::decode(to_hex);
+    if (auto err = yy_decode_hex(to_hex, "to", to_addr.addr, 0)) return err;
     if (to_addr.addr.size() != t.senderAddress.addr.size())
         return "param to has invalid size";
 
@@ -149,9 +149,7 @@ std::optional<std::string> Node::Service::execute_node_create(yyjson_val *params
     auto us = cells::getAddressStateNoCreate(root.get(), db_state.get(),t.senderAddress, t.roll,b.hb->block_timestamp);
     if (!us.valid()) return "if(!us.valid())";
 
-    auto n = cells::addNode(root.get(),db_state.get(),name, t.roll, t.b->hb->block_timestamp);
-    if(!n.valid()) return "addNode failed";
-
+    // весь вход разбираем до мутаций (addNode)
     std::string ip,pk_ed,pk_bls;
     int64_t ttl;
     err=yy_get_string(params,"ip",ip); if(err) return err;
@@ -159,9 +157,17 @@ std::optional<std::string> Node::Service::execute_node_create(yyjson_val *params
     err=yy_get_string(params,"pk_bls",pk_bls); if(err) return err;
     err=yy_get_int64_t(params,"ttl",ttl,0,MAX_GRANULE_TTL); if(err) return err;
 
+    std::string pk_ed_bin, pk_bls_bin;
+    err=yy_decode_hex(pk_ed,"pk_ed",pk_ed_bin,0); if(err) return err;
+    err=yy_decode_hex(pk_bls,"pk_bls",pk_bls_bin,48); if(err) return err;
     blst_cpp::PublicKey bls;
-    bls.deserializeHexStr(pk_bls);
-    n->init(name, t.senderAddress, bls, base16::decode(pk_ed), ip);
+    try { bls.deserialize(pk_bls_bin); }   // точка не на кривой
+    catch (const std::exception&) { return "pk_bls: invalid"; }
+
+    auto n = cells::addNode(root.get(),db_state.get(),name, t.roll, t.b->hb->block_timestamp);
+    if(!n.valid()) return "addNode failed";
+
+    n->init(name, t.senderAddress, bls, pk_ed_bin, ip);
 
     // ▼▼▼ INSERT: обратный индекс owner -> owned_nodes
     us->owned_nodes.insert(name);
@@ -675,8 +681,8 @@ std::optional<std::string> Node::Service::execute_gc(
     while ((item = yyjson_arr_iter_next(&it))) {
         if (!yyjson_is_str(item)) { skipped++; continue; }
         auto hex = std::string(yyjson_get_str(item));
-        THASH_id h; h.container = base16::decode(hex);
-        if (h.container.size() != 32) { skipped++; continue; }
+        THASH_id h;
+        if (yy_decode_hex(hex, "items", h.container, 32)) { skipped++; continue; }
 
         auto cc = cells::getByDbIdNoCreate(root.get(), db_state.get(), h, true, t.roll, b.hb->block_timestamp);
         if (!cc.valid() || !cc->data.valid()) { skipped++; continue; }
@@ -714,7 +720,11 @@ std::optional<std::string> Node::Service::execute_add_address_key(yyjson_val* pa
     if (auto e = yy_get_string(params, "keybuffer", kb_hex)) return e;
     if (auto e = yy_get_string(params, "sig", sig_hex)) return e;
 
-    ADDRESS_id addr; addr.addr = base16::decode(addr_hex);
+    std::string kb, sig;
+    ADDRESS_id addr;
+    if (auto e = yy_decode_hex(addr_hex, "addr", addr.addr, 0)) return e;
+    if (auto e = yy_decode_hex(kb_hex, "keybuffer", kb, 0)) return e;
+    if (auto e = yy_decode_hex(sig_hex, "sig", sig, 0)) return e;
     auto u = cells::getAddressStateNoCreate(root.get(), db_state.get(),addr,t.roll,t.b->hb->block_timestamp);
     if (!u.valid()) return "execute_add_address_key: address not found";
 
@@ -723,7 +733,6 @@ std::optional<std::string> Node::Service::execute_add_address_key(yyjson_val* pa
     auto sk=t.tx->getSenderKey();
     if (!sk || base16::decode(sk->first)!=addr.addr) return "sender is not an owner";
 
-    auto kb = base16::decode(kb_hex);
     if (type != KEY_ED25519 && type != KEY_SECP256K1 && type != KEY_P256)
         return "key: unknown type";
     if (type == KEY_ED25519 && kb.size() != 32) return "key: bad ed25519 size";
@@ -731,7 +740,7 @@ std::optional<std::string> Node::Service::execute_add_address_key(yyjson_val* pa
         return "key: bad ecdsa size (33/65)";
 
     std::string msg = "add_address_key:" + addr_hex + ":" + kb_hex;
-    if (!verify(Key{0, (uint8_t)type, kb}, base16::decode(sig_hex), msg))
+    if (!verify(Key{0, (uint8_t)type, kb}, sig, msg))
         return "sig: invalid";
 
     auto id = u->addKey((uint8_t)type, kb);
@@ -747,7 +756,8 @@ std::optional<std::string> Node::Service::execute_remove_address_key(yyjson_val*
     if (auto e = yy_get_string(params, "addr", addr_hex)) return e;
     if (auto e = yy_get_int64_t(params, "key_id", key_id, 0, INT64_MAX)) return e;
 
-    ADDRESS_id addr; addr.addr = base16::decode(addr_hex);
+    ADDRESS_id addr;
+    if (auto e = yy_decode_hex(addr_hex, "addr", addr.addr, 0)) return e;
     auto u = cells::getAddressStateNoCreate(root.get(), db_state.get(),addr,t.roll,t.b->hb->block_timestamp);
     if (!u.valid()) return (std::string)"execute_remove_address_key: address not found "+addr.str();
 
@@ -774,7 +784,8 @@ std::optional<std::string> Node::Service::execute_create_address(yyjson_val* par
     if (auto e = yy_get_string(params, "addr", addr_hex)) return e;
     if (auto e = yy_get_int64_t(params, "ttl", ttl, 0, MAX_GRANULE_TTL)) return e;
 
-    auto addr_bin = base16::decode(addr_hex);
+    std::string addr_bin;
+    if (auto e = yy_decode_hex(addr_hex, "addr", addr_bin, 0)) return e;
     if (addr_bin.size() != 32) return "addr: must be 32 bytes hex";
 
     ADDRESS_id addr; addr.addr = addr_bin;
@@ -795,7 +806,8 @@ std::optional<std::string> Node::Service::execute_create_address(yyjson_val* par
         int64_t type = 0; std::string kb_hex;
         if (auto e = yy_get_int64_t(item, "type", type, INT64_MIN, INT64_MAX)) return e;   // тип проверяется ниже
         if (auto e = yy_get_string(item, "keybuffer", kb_hex)) return e;
-        auto kb = base16::decode(kb_hex);
+        std::string kb;
+        if (auto e = yy_decode_hex(kb_hex, "keybuffer", kb, 0)) return e;
         if (type != KEY_ED25519 && type != KEY_SECP256K1 && type != KEY_P256)
             return "key: unknown type";
         if (type == KEY_ED25519 && kb.size() != 32) return "key: bad ed25519 size";

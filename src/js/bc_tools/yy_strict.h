@@ -50,3 +50,43 @@ inline std::optional<std::string> yy_parse_int64(yyjson_val* v, const char* key,
     out = x;
     return std::nullopt;
 }
+
+/// hex-строка -> байты без исключений (base16::decode бросает на мусоре).
+/// size > 0 — требуемая длина в байтах; size == 0 — любая (включая пустую).
+inline std::optional<std::string> yy_decode_hex(const std::string& hex, const char* key, std::string& out,
+                                                size_t size)
+{
+    const std::string k(key);
+    if (hex.size() % 2)
+        return "'" + k + "' must be hex (odd length)";
+    auto nib = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    std::string r;
+    r.reserve(hex.size() / 2);
+    for (size_t i = 0; i < hex.size(); i += 2)
+    {
+        int h = nib(hex[i]), l = nib(hex[i + 1]);
+        if (h < 0 || l < 0)
+            return "'" + k + "' must be hex";
+        r.push_back((char)((h << 4) | l));
+    }
+    if (size && r.size() != size)
+        return "'" + k + "' must be " + std::to_string(size) + " bytes hex";
+    out = std::move(r);
+    return std::nullopt;
+}
+
+/// hex-параметр tx: строка, разбор — yy_decode_hex.
+inline std::optional<std::string> yy_get_hex(yyjson_val* params, const char* key, std::string& out, size_t size)
+{
+    auto v = yyjson_obj_get(params, key);
+    if (!v)
+        return "param '" + std::string(key) + "' must be specified";
+    if (!yyjson_is_str(v))
+        return "'" + std::string(key) + "' must be string";
+    return yy_decode_hex(std::string(yyjson_get_str(v), yyjson_get_len(v)), key, out, size);
+}
