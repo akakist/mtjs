@@ -26,6 +26,7 @@ TESTS=(
     chk-block-timeout.js
     chk-caller.js
     chk-gas-reentry.js
+    chk-contract-boundary.js
     chk-delete-granule.js
     chk-ttl.js
     chk-gym-live.js
