@@ -1503,7 +1503,7 @@ std::optional<std::string> Node::Service::execute_tx_commands(b_params &b, t_par
 
                 // params yyjson -> бинарь (тот же формат, что granule_pack)
                 std::string params_packed;
-                try { params_packed = pak::pack_yyjson(params); }
+                try { params_packed = pak::pack_yyjson(params, MAX_PACK_DEPTH); }
                 catch (const std::exception& e) { return std::string("params pack error: ") + e.what(); }
 
                 CallStack call_stack;

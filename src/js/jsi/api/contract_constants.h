@@ -1,6 +1,10 @@
 #pragma once
 static constexpr int MAX_CALL_DEPTH = 64;
 static constexpr int MAX_SERIALIZE_DEPTH = 32;
+// Вложенность значения в бинарном формате (pack_jsi/unpack_jsi, pack_yyjson).
+// Обход рекурсивный, по нативному стеку: без лимита o.self=o в контракте или
+// [[[...]]] в params tx/запроса переполняет стек и роняет процесс.
+static constexpr int MAX_PACK_DEPTH = 64;
 static constexpr size_t MAX_GRANULE_SIZE = 10 * 1024;
 static constexpr size_t MAX_CONTRACT_STACK = 64 * 1024;
 static constexpr int64_t MAX_GRANULE_TTL = 10LL * 365 * 24 * 3600;   // 315360000 (10 лет)
