@@ -216,7 +216,11 @@ static JSIValue jsg_set(JSIContext* ctx, JSIValueConst this_val, int argc, JSIVa
     int compression = 0;
     try { compression = parse_compression(ctx, argc == 2 ? argv[1] : JSI_UNDEFINED); }
     catch (const std::exception& e) { return JSI_ThrowTypeError(ctx, "set: %s", e.what()); }
-    std::string s = granule_pack(ctx, argv[0], compression);
+    // как в createGranule/setGranule: C++-исключение не должно уйти сквозь кадры QuickJS
+    std::string s;
+    try { s = granule_pack(ctx, argv[0], compression); }
+    catch (const std::bad_alloc&) { return JSI_ThrowOutOfMemory(ctx); }
+    catch (const std::exception& e) { return JSI_ThrowInternalError(ctx, "set: %s", e.what()); }
     if (s.size() > MAX_GRANULE_SIZE) return JSI_ThrowTypeError(ctx, "set: value too large");
     w->gw->cnode->set(s, c->now);
     w->gw->do_update_time(c->msg_source->get_blockTimestamp());
