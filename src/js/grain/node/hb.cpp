@@ -35,7 +35,14 @@ bool Node::Service::GetTxRSP(const MsgData::GetTxRSP *r, const NODE_id &src_node
     for (auto &z : r->trs)
     {
         THASH_id h = z->getHash();
-        // logNode("transaction_pool_of_leader.insert({h, z});");
+        if (transaction_pool.count(h)) continue;   // уже проверена при приёме
+        // tx от пира проходят ту же проверку, что и от клиента
+        if (auto err = check_tx_admission(z))
+        {
+            logNode("GetTxRSP: drop tx %s from %s: %s", base16::encode(h.container).c_str(),
+                    src_node.container.c_str(), err->c_str());
+            continue;
+        }
         transaction_pool.insert({h, z});
     }
     

@@ -137,6 +137,8 @@ namespace Node
 
         bool on_RequestIncoming(const webHandlerEvent::RequestIncoming* e);
         bool AddTxREQ(const bcEvent::AddTxREQ *e);
+        std::optional<std::string> check_tx_admission(const REF_getter<MsgData::TX>& tx,
+                                                      ADDRESS_id* sender_out = nullptr, uint64_t* key_id_out = nullptr);
         bool ClientMsg(const bcEvent::ClientMsg *e);
 
         bool RequestIncoming(const httpEvent::RequestIncoming* e);

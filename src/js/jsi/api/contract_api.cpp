@@ -426,6 +426,9 @@ JSIValue jsi_refundValue(JSIContext* ctx, JSIValueConst, int argc, JSIValueConst
         if (!call->host->granules->getContractBalance(call->root, call->contract->name, cur) || cur < amount)
             return JSI_ThrowTypeError(ctx, "refundValue: insufficient contract balance (amount=%lld balance=%lld)",
                                       (long long)amount, (long long)cur);
+        // value tx — int64 >= 0: возврат не должен его переполнить
+        if (amount > INT64_MAX - call->msg_source->get_value())
+            return JSI_ThrowTypeError(ctx, "refundValue: value overflow");
         // contract -> sender
         if (auto err = call->host->granules->addContractBalance(call->root, call->contract->name, -amount, call->roll, call->now))
             return JSI_ThrowTypeError(ctx, "refundValue: %s", err->c_str());

@@ -158,47 +158,57 @@ bool Node::Service::on_startService(const systemEvent::startService *)
     return true;
 }
 #include "tools_mt.h"
+/// Допуск tx в пул: JSON, sender (hex), key_id, подпись ключом из состояния.
+/// Общий для клиента (AddTxREQ) и пира (GetTxRSP). Вход чужой — не бросает.
+/// tx не меняет: объект пира может быть общим с другими нодами процесса.
+std::optional<std::string> Node::Service::check_tx_admission(const REF_getter<MsgData::TX>& tx,
+                                                             ADDRESS_id* sender_out, uint64_t* key_id_out)
+{
+    MUTEX_INSPECTOR;
+    auto hash = tx->getHash();
+    auto xroot=root;
+    yyjson_doc* doc = yyjson_read(tx->tx_body.data(), tx->tx_body.size(), 0);
+    if (!doc) return "tx_body: invalid json";
+
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    yyjson_val *sv = root ? yyjson_obj_get(root, "sender") : nullptr;
+    yyjson_val *ki = root ? yyjson_obj_get(root, "key_id") : nullptr;
+    std::string sender_hex;
+    if (sv && yyjson_is_str(sv)) sender_hex = yyjson_get_str(sv);
+    int64_t key_id = -1;
+    if (ki && yyjson_is_num(ki)) key_id = yyjson_get_sint(ki);
+    yyjson_doc_free(doc);
+
+    ADDRESS_id senderAddress;
+    if (sender_hex.empty())
+        return "sender required";
+    if (auto e = yy_decode_hex(sender_hex, "sender", senderAddress.addr, 0))
+        return e;
+    auto u = cells::getAddressStateNoCreateConst(xroot.get(),db_state.get(), senderAddress);
+    if (!u.valid()) return "sender address not found";
+    if (key_id < 0) return "key_id required";
+    auto k = u->getKey((uint64_t)key_id);
+    if (!k) return "key_id not found";
+    if (!verify(*k, tx->sig_ed_bin, hash.container)) return "verify failed";
+
+    if (sender_out) *sender_out = senderAddress;
+    if (key_id_out) *key_id_out = (uint64_t)key_id;
+    return std::nullopt;
+}
+
 bool Node::Service::AddTxREQ(const bcEvent::AddTxREQ *e)
 {
     MUTEX_INSPECTOR;
-    std::optional<std::string> err;
     auto hash = e->tx->getHash();
-    auto xroot=root;
-    yyjson_doc* doc = yyjson_read(e->tx->tx_body.data(), e->tx->tx_body.size(), 0);
-    if (!doc) { err = "tx_body: invalid json"; }
-    else {
-        yyjson_val *root = yyjson_doc_get_root(doc);
-        yyjson_val *sv = root ? yyjson_obj_get(root, "sender") : nullptr;
-        yyjson_val *ki = root ? yyjson_obj_get(root, "key_id") : nullptr;
-        std::string sender_hex;
-        if (sv && yyjson_is_str(sv)) sender_hex = yyjson_get_str(sv);
-        int64_t key_id = -1;
-        if (ki && yyjson_is_num(ki)) key_id = yyjson_get_sint(ki);
-
-        if (!sender_hex.empty()) {
-            ADDRESS_id senderAddress;
-            senderAddress.addr = base16::decode(sender_hex);
-            auto u = cells::getAddressStateNoCreateConst(xroot.get(),db_state.get(), senderAddress);
-            if (!u.valid()) { err = "sender address not found"; }
-            else if (key_id < 0) { err = "key_id required"; }
-            else {
-                auto k = u->getKey((uint64_t)key_id);
-                if (!k) { err = "key_id not found"; }
-                else if (!verify(*k, e->tx->sig_ed_bin, hash.container)) { err = "verify failed"; }
-                else {
-                    e->tx->sender_addr = senderAddress;
-                    e->tx->sender_key_id = (uint64_t)key_id;
-                    e->tx->sender_resolved = true;
-                }
-            }
-        } else {
-            err = "sender required";
-        }
-        yyjson_doc_free(doc);
-    }
+    ADDRESS_id senderAddress;
+    uint64_t key_id = 0;
+    auto err = check_tx_admission(e->tx, &senderAddress, &key_id);
 
     if (!err)
     {
+        e->tx->sender_addr = senderAddress;
+        e->tx->sender_key_id = key_id;
+        e->tx->sender_resolved = true;
         transaction_pool.insert_or_assign(hash, e->tx);
 
         // Прямой push лидеру по его IP (не ждём GetTxREQ: нода может
@@ -806,8 +816,11 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
         if (ki2 && yyjson_is_num(ki2)) key_id = yyjson_get_sint(ki2);
 
         ADDRESS_id senderAddress;
-        if (!sender_hex.empty()) {
-            senderAddress.addr = base16::decode(sender_hex);
+        if (sender_hex.empty())
+            t_err= "sender address not specified";
+        else
+            t_err = yy_decode_hex(sender_hex, "sender", senderAddress.addr, 0);   // мусор — ошибка tx
+        if (!t_err) {
             auto uu = cells::getAddressStateNoCreateConst(root.get(), db_state.get(),senderAddress);
             if (!uu.valid()) { t_err = "sender address not found"; }
             else if (key_id < 0) { t_err = "key_id required"; }
@@ -816,8 +829,6 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
                 if (!k) { t_err = "key_id not found"; }
                 else if (!verify(*k, tt->sig_ed_bin, tt->getHash().container)) { t_err = "verify failed"; }
             }
-        } else {
-            t_err= "sender address not specified";
         }
         if (!t_err)
         {
@@ -831,9 +842,9 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
             if (!t_err)
             {
                 int64_t nonce;
-                auto err=tt->getNonce(nonce);
-                if(err) throw CommonError(*err);
-                if (u->getNonce() + pending_nonce[senderAddress] != nonce)
+                // плохой nonce — ошибка tx, а не падение блока
+                t_err=tt->getNonce(nonce);
+                if (!t_err && u->getNonce() + pending_nonce[senderAddress] != nonce)
                 {
                     logNode("invalid nonce, expected %lld got %lld", u->getNonce() + pending_nonce[senderAddress], nonce);
                     t_err = "invalid nonce";
@@ -1615,11 +1626,12 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
     int64_t gasLimitTokens = 0, priority = 0, value = 0;
     yyjson_val *jroot = yyjson_doc_get_root(tx->doc);
     yyjson_val *j_tx = yyjson_obj_get(jroot, "tx");
-    if (!j_tx)
-        throw CommonError("if(!j_tx)");
-    auto err = yy_get_int64_t(jroot, "value", value);
-    if (!err) err = yy_get_int64_t(jroot, "gasLimit", gasLimitTokens);   // в токенах
-    if (!err) err = yy_get_int64_t(jroot, "priority", priority);
+    // tx без списка команд — ошибка tx, а не падение блока
+    std::optional<std::string> err;
+    if (!j_tx) err = "param 'tx' must be specified";
+    if (!err) err = yy_get_int64_t(jroot, "value", value, 0, INT64_MAX);
+    if (!err) err =yy_get_int64_t(jroot, "gasLimit", gasLimitTokens, 0, INT64_MAX);   // в токенах
+    if (!err) err = yy_get_int64_t(jroot, "priority", priority, 0, 99);
     if (err)
     {
         b.emit_tx_cmd(tx_id, "error", EmitObj().s("error", *err).pack());
@@ -1665,7 +1677,8 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
     {
         
         bal0 = uu->balance;
-        if (uu->balance < gasLimitTokens + value)
+        // i128: сумма двух int64 из tx не должна переполняться
+        if (uu->balance < i128(gasLimitTokens) + value)
         {
             // b.emit_tx(tx_id, "error", R"({"error":"not enough funds to reserve gasLimit+value"})");
             return "not enough funds to reserve gasLimit+value";
@@ -1710,7 +1723,21 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
                 return msg;
     };
     // std::set<REF_getter<data_base>> deteled_granules;
-    err = execute_tx_commands(b, t, j_tx, &deleted_granules);
+    try {
+        err = execute_tx_commands(b, t, j_tx, &deleted_granules);
+    }
+    catch (const std::bad_alloc&) { throw; }   // нехватка ресурсов — не ошибка tx
+    // CommonError — нарушен инвариант ноды (например, порча локального состояния):
+    // не ошибка tx. Блок падает на этой ноде, как и раньше, и она уходит в sync —
+    // иначе ноды с разным состоянием дали бы tx разный результат.
+    catch (const CommonError&) { throw; }
+    catch (const std::exception& e) {
+        // @#887 исключение библиотеки на входе tx не валит блок (триаж P0 #2): tx фейлится
+        // с откатом и газом, блок идёт дальше. Срабатывание = дыра в валидации: закрыть проверкой.
+        logErr2("@#887 execute_transaction: exception in tx %s: %s",
+                base16::encode(tx_id.container).c_str(), e.what());
+        return fail("internal error", t.gasUsed);
+    }
     if (err)
         return fail(*err, t.gasUsed);
 
