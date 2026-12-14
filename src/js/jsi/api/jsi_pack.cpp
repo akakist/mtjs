@@ -120,6 +120,10 @@ static void pack_impl(JSIContext* ctx, JSIValueConst val, outBuffer& o, int dept
 }
 
 // ---------- inBuffer -> JSI ----------
+// Свойства ОПРЕДЕЛЯЮТСЯ (Define), а не присваиваются (Set): присваивание
+// ищет сеттер по цепочке прототипов, и сеттер, который контракт повесил на
+// Object.prototype, исполнялся бы при разборе (в т.ч. вне его газа/тиков).
+// Ключ "__proto__" при Define — обычное своё свойство, а не смена прототипа.
 static JSIValue unpack_impl(JSIContext* ctx, inBuffer& in, int depth) {
     int64_t tag = 0;
     in >> tag;
@@ -134,7 +138,7 @@ static JSIValue unpack_impl(JSIContext* ctx, inBuffer& in, int depth) {
             JSIValueGuard arr(ctx, JSI_NewArray(ctx));
             for (int64_t i = 0; i < n; ++i) {
                 JSIValue v = unpack_impl(ctx, in, depth + 1);
-                JSI_SetPropertyUint32(ctx, arr.get(), (uint32_t)i, v);
+                JSI_DefinePropertyValueUint32(ctx, arr.get(), (uint32_t)i, v, JSI_PROP_C_W_E);
             }
             return arr.release();
         }
@@ -145,7 +149,7 @@ static JSIValue unpack_impl(JSIContext* ctx, inBuffer& in, int depth) {
             for (int64_t i = 0; i < n; ++i) {
                 std::string k; in >> k;
                 JSIValue v = unpack_impl(ctx, in, depth + 1);
-                JSI_SetPropertyStr(ctx, obj.get(), k.c_str(), v);
+                JSI_DefinePropertyValueStr(ctx, obj.get(), k.c_str(), v, JSI_PROP_C_W_E);
             }
             return obj.release();
         }
