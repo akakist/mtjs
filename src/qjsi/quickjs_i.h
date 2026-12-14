@@ -871,6 +871,8 @@ typedef void JSIHostPromiseRejectionTracker(JSIContext *ctx, JSIValueConst promi
 /* return != 0 if the JS code needs to be interrupted */
 typedef int JSIInterruptHandler(JSIRuntime *rt, void *opaque);
 void JSI_SetInterruptHandler(JSIRuntime *rt, JSIInterruptHandler *cb, void *opaque);
+/* current handler and its opaque (to restore it after a nested call) */
+void JSI_GetInterruptHandler(JSIRuntime *rt, JSIInterruptHandler **pcb, void **popaque);
 /* if can_block is TRUE, Atomics.wait() can be used */
 void JSI_SetCanBlock(JSIRuntime *rt, JSI_BOOL can_block);
 /* select which debug info is stripped from the compiled code */
