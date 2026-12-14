@@ -115,6 +115,9 @@ struct NodeGranuleIO : GranuleIO {
         MUTEX_INSPECTOR;                                            
         auto b = cells::getContractBalanceOrCreate(root, db.get(), c, roll, block_timestamp);
         if (!b.valid()) return std::string("balance create failed");
+        int64_t next = 0;
+        if (__builtin_add_overflow(b->getAmount(), delta, &next) || next < 0)
+            return std::string("contract balance out of range");
         b->addAmount(delta);   // ← ОБЯЗАТЕЛЬНО (diff + calc_tree_hash)
         DBG(logErr2("addContractBalance: contract=%s delta=%lld amount=%lld", c.container.c_str(), (long long)delta, (long long)b->getAmount()));
         return std::nullopt;

@@ -241,6 +241,7 @@ std::optional<std::string> Node::Service::execute_unstake_node(yyjson_val *param
 
     auto u = cells::getAddressStateNoCreate(root.get(), db_state.get(),t.senderAddress, t.roll,b.hb->block_timestamp);
     if (!u.valid()) return "if(!u.valid())";
+    if (amount > INT64_MAX - t.value) return "unstake: value overflow";
     t.value+=amount;
     n->sub_stake(t.senderAddress, amount);
 

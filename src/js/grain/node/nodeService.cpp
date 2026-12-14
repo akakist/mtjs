@@ -1665,7 +1665,8 @@ std::optional<std::string> Node::Service::execute_transaction(const THASH_id &tx
     {
         
         bal0 = uu->balance;
-        if (uu->balance < gasLimitTokens + value)
+        // i128: сумма двух int64 из tx не должна переполняться
+        if (uu->balance < i128(gasLimitTokens) + value)
         {
             // b.emit_tx(tx_id, "error", R"({"error":"not enough funds to reserve gasLimit+value"})");
             return "not enough funds to reserve gasLimit+value";
