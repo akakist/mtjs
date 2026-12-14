@@ -16,6 +16,23 @@ JSIValue build_msg_object(JSIContext* ctx, const jsiMsg& /*m*/) ;
 #include "contract_constants.h"
 
 namespace {
+    // Ставит обработчик прерываний на время вызова и на ЛЮБОМ выходе (return,
+    // исключение) возвращает ПРЕДЫДУЩИЙ. Обнулять нельзя: при повторном входе в
+    // контракт (A→B→A, или B→callView(A)) внешний кадр A остался бы без газа.
+    // Объявлять после call_ctx/vi: разрушается раньше них, висячий opaque не остаётся.
+    struct InterruptScope {
+        JSIRuntime* rt;
+        JSIInterruptHandler* prev_cb = nullptr;
+        void* prev_opaque = nullptr;
+        InterruptScope(JSIRuntime* r, JSIInterruptHandler* cb, void* opaque) : rt(r) {
+            JSI_GetInterruptHandler(rt, &prev_cb, &prev_opaque);
+            JSI_SetInterruptHandler(rt, cb, opaque);
+        }
+        ~InterruptScope() { JSI_SetInterruptHandler(rt, prev_cb, prev_opaque); }
+        InterruptScope(const InterruptScope&) = delete;
+        InterruptScope& operator=(const InterruptScope&) = delete;
+    };
+
     struct ViewInterrupt {
         IMsgSource* gas = nullptr;                  // txView: газ из values
         int64_t ticks_left = MTJS_VIEW_MAX_TICKS;   // без газа (query/reader): локальный лимит
@@ -76,12 +93,11 @@ JSIValue ContractContext::call_method(Cellable* root,const std::string& method_n
     void* saved = JSI_GetContextOpaque(ctx);
     JSI_SetContextOpaque(ctx, call_ctx.get());
     // interrupt handler: прерывание JS по газу (каждые GAS_STEP инструкций)
-    JSI_SetInterruptHandler(rt, interrupt_handler, call_ctx.get());
+    InterruptScope irq(rt, interrupt_handler, call_ctx.get());
     JSI_UpdateStackTop(rt);
 
     JSIValue params_js = unpack_jsi(ctx, params_packed);
     if (JSI_IsException(params_js)) {
-        JSI_SetInterruptHandler(rt, nullptr, nullptr);
         JSI_SetContextOpaque(ctx, saved);
         call_stack->call_stack.pop_back();
         return params_js;
@@ -98,7 +114,6 @@ JSIValue ContractContext::call_method(Cellable* root,const std::string& method_n
         MUTEX_INSPECTOR;
         r = JSI_Call(ctx, fn, JSI_UNDEFINED, nargs, argv);
     } catch (...) {
-        JSI_SetInterruptHandler(rt, nullptr, nullptr);
         JSI_SetContextOpaque(ctx, saved);
         JSI_FreeValue(ctx, argv[1]);
         JSI_FreeValue(ctx, params_js);
@@ -106,7 +121,6 @@ JSIValue ContractContext::call_method(Cellable* root,const std::string& method_n
         throw;
     }
 
-    JSI_SetInterruptHandler(rt, nullptr, nullptr);
     JSI_SetContextOpaque(ctx, saved);
     JSI_FreeValue(ctx, argv[1]);
     JSI_FreeValue(ctx, params_js);
@@ -161,12 +175,11 @@ JSIValue ContractContext::call_query(Cellable* root, const std::string& query_na
 
     void* saved = JSI_GetContextOpaque(ctx);
     JSI_SetContextOpaque(ctx, call_ctx.get());
-    JSI_SetInterruptHandler(rt, view_interrupt_handler, &vi);
+    InterruptScope irq(rt, view_interrupt_handler, &vi);
     JSI_UpdateStackTop(rt);
 
     JSIValue params_js = JSI_DupValue(ctx, params);
     if (JSI_IsException(params_js)) {
-        JSI_SetInterruptHandler(rt, nullptr, nullptr);
         JSI_SetContextOpaque(ctx, saved);
         call_stack->call_stack.pop_back();
         return params_js;
@@ -174,7 +187,6 @@ JSIValue ContractContext::call_query(Cellable* root, const std::string& query_na
 
     JSIValue r = JSI_Call(ctx, fn, JSI_UNDEFINED, 1, &params_js);
 
-    JSI_SetInterruptHandler(rt, nullptr, nullptr);
     JSI_SetContextOpaque(ctx, saved);
     JSI_FreeValue(ctx, params_js);
     call_stack->call_stack.pop_back();
@@ -223,12 +235,11 @@ JSIValue ContractContext::call_view(Cellable* root,const std::string& view_name,
 
     void* saved = JSI_GetContextOpaque(ctx);
     JSI_SetContextOpaque(ctx, call_ctx.get());
-    JSI_SetInterruptHandler(rt, view_interrupt_handler, &vi);   // ← лимит времени
+    InterruptScope irq(rt, view_interrupt_handler, &vi);   // ← лимит по газу
     JSI_UpdateStackTop(rt);
 
     JSIValue params_js = JSI_DupValue(ctx, params);
     if (JSI_IsException(params_js)) {
-        JSI_SetInterruptHandler(rt, nullptr, nullptr);
         JSI_SetContextOpaque(ctx, saved);
         call_stack->call_stack.pop_back();
         return params_js;
@@ -237,7 +248,6 @@ JSIValue ContractContext::call_view(Cellable* root,const std::string& view_name,
     // один аргумент: params (msg НЕ передаётся)
     JSIValue r = JSI_Call(ctx, fn, JSI_UNDEFINED, 1, &params_js);
 
-    JSI_SetInterruptHandler(rt, nullptr, nullptr);
     JSI_SetContextOpaque(ctx, saved);
     JSI_FreeValue(ctx, params_js);
     call_stack->call_stack.pop_back();
