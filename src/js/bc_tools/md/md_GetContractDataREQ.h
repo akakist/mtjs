@@ -6,6 +6,7 @@ namespace MsgData
 {
     struct GetContractDataREQ: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
         GetContractDataREQ():Base(msgid::GetContractDataREQ) {}
         CONTRACT_id contract;
         CONTRACT_DATA_id key;

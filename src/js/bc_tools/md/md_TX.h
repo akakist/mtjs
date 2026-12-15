@@ -9,6 +9,10 @@ namespace MsgData
 {
     struct TX: public Base
     {
+        // Идентичность транзакции — её тело (то, что подписывается): подпись и
+        // resolved-поля в txid не входят (подпись не может входить в то, что она
+        // подписывает; resolved-поля нода заполняет сама при приёме).
+        THASH_id getHash() const override { return blake2b_hash(tx_body); }
 
         static Base* construct()
         {

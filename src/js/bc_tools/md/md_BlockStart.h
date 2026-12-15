@@ -8,6 +8,7 @@ namespace MsgData
 {
     struct BlockStartREQ: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
 
         BlockStartREQ()
             : Base(msgid::BlockStartREQ),
@@ -36,14 +37,10 @@ namespace MsgData
             b >> hb;
             XPASS;
         }
-        void update(Blake2bHasher &h) const final
-        {
-            hb->update(h);
-        }
-
     };
     struct BlockStartRSP: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
 
         BlockStartRSP()
             : Base(msgid::BlockStartRSP)
@@ -57,12 +54,14 @@ namespace MsgData
         }
         THASH_id hb_hash;
         blst_cpp::Signature sig;
+        // keyId: версия ключа ноды, которой подписан ответ.
+        uint32_t key_id = 0;
         void pack(outBuffer &b) const final
         {
             XTRY;
             MUTEX_INSPECTOR;
             Base::pack(b);
-            b << hb_hash << sig;
+            b << hb_hash << sig << key_id;
             XPASS;
         }
         void unpack(inBuffer &b) final
@@ -70,19 +69,13 @@ namespace MsgData
             XTRY;
             MUTEX_INSPECTOR;
             Base::unpack(b);
-            b >> hb_hash >>sig;
+            b >> hb_hash >>sig >> key_id;
             XPASS;
         }
-        void update(Blake2bHasher &h) const final
-        {
-            MUTEX_INSPECTOR;
-            h.update(hb_hash.container);
-            h.update(sig.serialize());
-        }
-
     };
     struct BlockStartCERT: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
 
         BlockStartCERT()
             : Base(msgid::BlockStartCERT)
@@ -96,7 +89,7 @@ namespace MsgData
         }
         THASH_id hb_hash;
         blst_cpp::AggregateSignature sig;
-        std::set<NODE_id> nodes;
+        std::map<NODE_id,uint32_t> nodes;
         void pack(outBuffer &b) const final
         {
             XTRY;
@@ -113,17 +106,6 @@ namespace MsgData
             b >> hb_hash >>sig >> nodes;
             XPASS;
         }
-        void update(Blake2bHasher &h) const final
-        {
-            MUTEX_INSPECTOR;
-            h.update(hb_hash.container);
-            h.update(sig.serialize());
-            for(auto& z: nodes)
-            {
-                h.update(z.container);
-            }
-        }
-
     };
 
 }

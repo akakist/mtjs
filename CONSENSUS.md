@@ -283,6 +283,46 @@ trust always come from our own state and the config.
 view, the likely reason is that we are behind; the answer is to catch up, not
 to declare the sender malicious.
 
+### Key versions (rotation by adding keys)
+
+A node may hold several versions of its keys. A new version is **added**, old
+versions are kept and stay valid, and the **latest** version is used for
+signing by default.
+
+```
+bc_node {
+    bls_keys:  vector<bls_pk>     // индекс = version, последний = текущий
+    ed_keys:   vector<ed_pk>
+    ...
+}
+```
+
+- the owner adds a key with a transaction that carries the PoP of the **new**
+  key (same `msg_pop`, new `bls_pk`/`ed_pk`, plus owner signature);
+- every certificate's signer list is a `map<NODE_id, key_version>`;
+- verification takes the public key of `(node, version)` from the state at the
+  certificate's base — not the latest one;
+- the signer (a node) signs with its latest version by default; the version it
+  used is what it puts into the signer list;
+- old versions remain acceptable, so a mixed aggregate signed during a
+  rotation still verifies; pruning old versions is a later policy decision.
+
+Consequences:
+
+- `vector<NODE_id>` becomes `map<NODE_id, uint32_t>` in all three
+  certificates; quorum, stakes, rewards and slashing evidence take the key
+  (the node) and the value (the key version);
+
+`node_update` updates everything **except the name** (the name is the identity):
+
+1. the node must exist by name, and the sender must be its owner;
+2. if the keys are unchanged, no new version is added; if they changed, the PoP
+   of the new key(s) is verified and the key is appended to the vectors
+   (version = size-1);
+3. `ip` and the other mutable fields are replaced as given.
+- `bc_node` stores the key vectors; the existing single `bls_pk`/`ed_pk` become
+  version 0.
+
 ### Trust and identity (why no certificates)
 
 A certificate answers one question: a trusted third party vouches that a public
@@ -314,6 +354,53 @@ channel, not about who may sign blocks.
 Note on terminology: "certificate" everywhere else in this document means the
 block certificate — a quorum attestation over `BlockInfo`, not an X.509
 certificate. "Certificate chain" means those attestations are hash-linked.
+
+### Proof of possession (node keys)
+
+A node registers two keys, `bls_pk` (used in quorum certificates) and `ed_pk`
+(used to sign peer messages). The transaction that registers them is signed
+by the **owner**; that signature authorises the registration but says nothing
+about who holds the private keys of the node itself. Without a proof of
+possession a registration could carry a key crafted against other validators:
+BLS aggregation is a plain sum, so `pk_attacker = g^x / pk_honest` makes a
+single signature verify as if the honest key had signed too (rogue-key).
+
+So a registration carries two additional signatures, one per node key:
+
+```
+msg_pop = "PoP|v1|" || owner || name || bls_pk_bin || ed_pk_bin
+digest  = blake2b(outBuffer(msg_pop))          # strings with lengths (PSTR),
+                                               # keys as decoded bytes, not hex
+pop_bls = bls_sk * H(digest)                   # carried as hex in the JSON params
+pop_ed  = ed_sk  * digest                      # carried as hex in the JSON params
+```
+
+Verification runs **in execution**, deterministically, before the node is
+added to the state:
+
+1. decode `pop_bls`, `pop_ed` from hex; `bls_pk` must be 48 bytes, `ed_pk`
+   32 bytes;
+2. `bls_pk` must deserialize to a point on G1, not be the point at infinity and
+   belong to the prime-order subgroup;
+3. rebuild `msg_pop` exactly as above and check
+   `verify(bls_pk, pop_bls, digest)` and `verify(ed_pk, pop_ed, digest)`;
+4. any failure fails the transaction, never the block.
+
+Three signatures are therefore involved, and they answer different questions:
+
+| signature | key | proves |
+|---|---|---|
+| transaction | owner ed25519 | who may register |
+| `pop_bls` | node `bls_sk` | possession of the BLS key (kills rogue-key) |
+| `pop_ed` | node `ed_sk` | possession of the Ed25519 key (no key squatting) |
+
+Key rotation (`node_update_key`) repeats the same proof with the new key(s)
+plus the owner's signature over `{old, new}`. The domain tag `"PoP|v1|"`
+keeps these signatures from being reusable as heartbeat or certificate
+signatures.
+
+Still to implement (see AGENTS.md, P0-1): the fields, the check and the
+subgroup/infinity validation.
 
 ## 16. Certificate chain
 

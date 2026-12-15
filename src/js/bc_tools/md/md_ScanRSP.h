@@ -5,6 +5,7 @@ namespace MsgData
 {
     struct ScanRSP: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
         ScanRSP():Base(msgid::ScanRSP) {}
         std::vector<THASH_id> dbids;
         THASH_id next_from;

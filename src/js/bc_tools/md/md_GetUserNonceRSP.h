@@ -7,6 +7,7 @@ namespace MsgData
 {
     struct GetUserNonceRSP: public Base, public rsp_status
     {
+        THASH_id getHash() const override { return hashPacked(); }
 
         GetUserNonceRSP():Base(msgid::GetUserNonceRSP)
         {

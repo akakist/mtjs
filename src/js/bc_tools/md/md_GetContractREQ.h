@@ -5,6 +5,7 @@ namespace MsgData
 {
     struct GetContractREQ: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
         GetContractREQ():Base(msgid::GetContractREQ) {}
         CONTRACT_id contract;
         void update(Blake2bHasher& h) const

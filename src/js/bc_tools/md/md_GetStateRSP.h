@@ -7,6 +7,7 @@ namespace MsgData
 {
     struct GetStateRSP: public Base, public rsp_status
     {
+        THASH_id getHash() const override { return hashPacked(); }
         GetStateRSP():Base(msgid::GetStateRSP) { setError(msgcode::NOT_FOUND, "not found"); }
         std::string total_supply;   // i128::str()
         std::string total_stake;    // i128::str()

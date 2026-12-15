@@ -4,6 +4,7 @@ namespace MsgData
 {
     struct GetGranuleREQ: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
         GetGranuleREQ():Base(msgid::GetGranuleREQ) {}
         std::string addr;   // dbId, 32 байта (бинарный)
         std::string hash;   // blake2b(body), 32 байта (бинарный); пусто — не проверять

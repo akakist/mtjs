@@ -5,6 +5,7 @@ namespace MsgData
 {
     struct ConfirmLeaderREQ: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
 
         static Base* construct()
         {

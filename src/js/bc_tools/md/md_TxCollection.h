@@ -7,6 +7,7 @@ namespace MsgData
     // адресуется хешем содержимого; оффер ссылается на него по txs_hash.
     struct TxCollection: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
         TxCollection():Base(msgid::TxCollection){}
         static Base* construct() { return new TxCollection();}
 

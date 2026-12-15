@@ -1,3 +1,4 @@
+#include "md/md_SlashEvidence.h"
 #include "nodeService.h"
 #include "tools_mt.h"
 
@@ -75,11 +76,13 @@ void Node::Service::ALARM_BLOCK_START_END()
             std::vector<blst_cpp::PublicKey> pks;
             for(auto& n: bt.blockStartCERT->nodes)
             {
-                auto p=mf->getBlsPk(n);
-                if(!p)
-                    { logNode("cert: unknown pk %s -> skip", n.container.c_str()); return; }
-                pks.push_back(*p);
-                stake+=mf->getPrevStake(n);
+                auto nd=cells::getNodeNoCreateConst(root.get(), db_state.get(), n.first);
+                if(!nd.valid())
+                    { logNode("cert: unknown pk %s -> skip", n.first.container.c_str()); return; }
+                if(n.second >= nd->bls_keys_count())
+                    { logNode("cert: bad keyId=%u for %s -> skip", (unsigned)n.second, n.first.container.c_str()); return; }
+                pks.push_back(nd->get_bls_key(n.second));
+                stake+=mf->getPrevStake(n.first);
             }
             if(!bt.blockStartCERT->sig.verify(pks,bt.blockStartCERT->hb_hash.container))
                 { logNode("cert: aggregate verify failed -> skip"); return; }
@@ -107,6 +110,31 @@ void Node::Service::ALARM_BLOCK_START_END()
             REF_getter<MsgData::PushOfferREQ> offer=new MsgData::PushOfferREQ;
             offer->blockStartCERT_hash=bt.blockStartCERT->getHash();   // ссылка; сам серт разослан всем
             offer->txs_hash=txcoll->getHash();
+            // SlashEvidence: лидер собирает конфликты из slash_votes, рассылает
+            // (один раз — sent_evidence), а в оффер кладёт только хеши.
+            // Группировка по keyId: два голоса должны быть одной версии ключа.
+            for (auto &nv : slash_votes)
+            {
+                auto nd = cells::getNodeNoCreateConst(root.get(), db_state.get(), nv.first);
+                if (!nd.valid() || nd->get_slashed_epoch() != 0)
+                    continue;
+                for (auto &ver : nv.second)
+                    for (auto &ev : ver.second)
+                        if (ev.second.size() > 1)
+                        {
+                            REF_getter<MsgData::SlashEvidence> se = new MsgData::SlashEvidence;
+                            for (auto &v : ev.second) { se->votes.push_back(v.second); if (se->votes.size() >= 2) break; }
+                            if (se->votes.size() != 2) continue;
+                            auto eh=se->getHash();
+                            if (!sent_evidence.count(eh))
+                            {
+                                data_cache_add(eh, se.get());
+                                broadcast_MsgEvent_via_broadcaster(se.get(), mf->tree_all_nodes);
+                                sent_evidence.insert(eh);
+                            }
+                            offer->slash_evidence.push_back(eh);
+                        }
+            }
             broadcast_MsgEvent_via_broadcaster(offer.get(),mf->tree_all_nodes);
             data_cache_add(offer->getHash(),offer.get());
             
@@ -215,13 +243,14 @@ bool Node::Service::BlockStartRSP(const MsgData::BlockStartRSP* r, const NODE_id
     if(getenv("MTJS_TRACE_EVENTS"))
         logNode("[TRACE] BlockStartRSP from=%s hb=%s", src_node.container.c_str(), r->hb_hash.str().c_str());
     auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
-    auto p=mf->getBlsPk(src_node);
-    if(!p)
+    auto nd=cells::getNodeNoCreateConst(root.get(), db_state.get(), src_node);
+    if(!nd.valid() || r->key_id >= nd->bls_keys_count())
     {
-        logNode("!p #4asdsfdsfd %s",src_node.container.c_str());
+        logNode("BlockStartRSP: bad node/keyId (%s,%u) -> skip",
+                src_node.container.c_str(), (unsigned)r->key_id);
         return true;
     }
-    if(!r->sig.verify(*p,r->hb_hash.container))
+    if(!r->sig.verify(nd->get_bls_key(r->key_id),r->hb_hash.container))
     {
         logNode("sig verify failed from %s",src_node.container.c_str());
         return true;
@@ -243,7 +272,7 @@ bool Node::Service::BlockStartRSP(const MsgData::BlockStartRSP* r, const NODE_id
     if(!z->nodes.count(src_node))
     {
         DBG(logNode("blockStartCERT: add sig from %s",src_node.container.c_str()));
-        z->nodes.insert(src_node);
+        z->nodes.insert({src_node, r->key_id});
         z->sig.add(r->sig);
     }
     // Аларм больше не нужен: сборку оффера дёргает TIMER_BLOCK_START.
@@ -294,12 +323,21 @@ bool Node::Service::BlockStartREQ(const MsgData::BlockStartREQ* r, const NODE_id
     if(!hbs.replied_blockstart)
     {
     MUTEX_INSPECTOR;
-        REF_getter<MsgData::BlockStartRSP> rs=new MsgData::BlockStartRSP;
-        rs->hb_hash=r->hb->getHash();
-        rs->sig.sign(my_sk_bls,rs->hb_hash.container);
+        auto kid=my_bls_key_id();
+        if(!kid)
+        {
+            logNode("BlockStartREQ: my bls key not found in node state -> skip RSP");
+        }
+        else
+        {
+            REF_getter<MsgData::BlockStartRSP> rs=new MsgData::BlockStartRSP;
+            rs->hb_hash=r->hb->getHash();
+            rs->key_id=*kid;
+            rs->sig.sign(my_sk_bls,rs->hb_hash.container);
 
-        pass_NodeMsgRSP(rs.get(),poppedFrontRoute(route));
-        hbs.replied_blockstart=true;
+            pass_NodeMsgRSP(rs.get(),poppedFrontRoute(route));
+            hbs.replied_blockstart=true;
+        }
     }
 
 
@@ -374,14 +412,20 @@ bool Node::Service::verify_blockStartCERT(const REF_getter<MsgData::BlockStartCE
     std::vector<blst_cpp::PublicKey> pks;
     for(auto& z: blockStartCERT->nodes)
     {
-        auto p=mf->getBlsPk(z);
-        if(!p)
+        auto nd=cells::getNodeNoCreateConst(root.get(), db_state.get(), z.first);
+        if(!nd.valid())
         {
-            logNode("verify_blockStartCERT: unknown pk %s -> invalid", z.container.c_str());
+            logNode("verify_blockStartCERT: unknown pk %s -> invalid", z.first.container.c_str());
             return false;
         }
-        pks.push_back(*p);
-        stake+=mf->getPrevStake(z);
+        if(z.second >= nd->bls_keys_count())
+        {
+            logNode("verify_blockStartCERT: bad keyId=%u for %s -> invalid",
+                    (unsigned)z.second, z.first.container.c_str());
+            return false;
+        }
+        pks.push_back(nd->get_bls_key(z.second));
+        stake+=mf->getPrevStake(z.first);
     }
     if(!blockStartCERT->sig.verify(pks,blockStartCERT->hb_hash.container))
         return false;

@@ -5,6 +5,7 @@ namespace MsgData
 {
     struct GetNodeInfoREQ: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
         GetNodeInfoREQ():Base(msgid::GetNodeInfoREQ) {}
         NODE_id node_name;
         void update(Blake2bHasher& h) const

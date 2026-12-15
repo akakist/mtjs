@@ -8,6 +8,7 @@ namespace MsgData
 {
     struct BlockDiffValidateREQ: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
 
         BlockDiffValidateREQ(
         //     const REF_getter<BlockAcceptedREQ> & ba,

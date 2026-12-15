@@ -67,6 +67,7 @@
 #include "s_key.h"
 #include "cells.h"
 #include "md_BlockStart.h"
+#include "md/md_SlashEvidence.h"
 
 
 static REF_getter<ContractHost> make_node_contract_host(const REF_getter<IDatabase>& db) {
@@ -567,6 +568,10 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
             return TxCollectionREQ(static_cast<const MsgData::TxCollection *>(msg.get()), m->node_signer, m->route);
         case msgid::ValidateBlockCERT:
             return ValidateBlockCERT(static_cast<const MsgData::ValidateBlockCERT *>(msg.get()), m->node_signer, m->route);
+        case msgid::SlashEvidence:
+            // Evidence принимаем в кеш по хешу; проверка — при включении в оффер/исполнении.
+            data_cache_add(msg->getHash(), msg);
+            return true;
         case msgid::BlockDiffValidateREQ:
             return BlockDiffValidateREQ(static_cast<const MsgData::BlockDiffValidateREQ *>(msg.get()), m->node_signer, m->route);
 
@@ -760,6 +765,125 @@ bool Node::Service::RequestIncoming(const httpEvent::RequestIncoming* e)
     rsp.make_response(R"({"error":"not found"})");
     return true;
 }
+std::optional<uint32_t> Node::Service::my_bls_key_id()
+{
+    auto nd = cells::getNodeNoCreateConst(root.get(), db_state.get(), this_node_name);
+    if (!nd.valid())
+        return std::nullopt;
+    return nd->find_bls_key_version(blst_cpp::PublicKey(my_sk_bls));
+}
+
+void Node::Service::apply_slash_evidence(b_params &b)
+{
+    MUTEX_INSPECTOR;
+    if (!b.pushOfferREQ.valid() || b.pushOfferREQ->slash_evidence.empty())
+        return;
+    std::set<THASH_id> seen;
+    for (auto &h : b.pushOfferREQ->slash_evidence)
+    {
+        if (!seen.insert(h).second)
+            continue;
+        auto se = DC_GET(SlashEvidence, h);
+        if (!se.valid())
+        {
+            logNode("apply_slash: no SlashEvidence %s in cache", h.str().c_str());
+            continue;
+        }
+        if (se->votes.size() != 2)
+        {
+            logNode("apply_slash: evidence %s bad votes=%zu", h.str().c_str(),
+                    (size_t)se->votes.size());
+            continue;
+        }
+        auto &v0 = se->votes[0];
+        auto &v1 = se->votes[1];
+        if (!v0.valid() || !v1.valid() ||
+            !v0->blockInfo.valid() || !v1->blockInfo.valid() ||
+            !v0->blockInfo->heart_beat.valid() || !v1->blockInfo->heart_beat.valid())
+        {
+            logNode("apply_slash: evidence %s bad blockInfo", h.str().c_str());
+            continue;
+        }
+        if (v0->node_validator != v1->node_validator)
+        {
+            logNode("apply_slash: evidence %s different nodes", h.str().c_str());
+            continue;
+        }
+        if (v0->key_id != v1->key_id)
+        {
+            logNode("apply_slash: evidence %s different keyId %u/%u", h.str().c_str(),
+                    (unsigned)v0->key_id, (unsigned)v1->key_id);
+            continue;
+        }
+        const int64_t ep0 = v0->blockInfo->heart_beat->new_epoch;
+        const int64_t ep1 = v1->blockInfo->heart_beat->new_epoch;
+        if (ep0 != ep1)
+        {
+            logNode("apply_slash: evidence %s different epoch %lld/%lld", h.str().c_str(),
+                    (long long)ep0, (long long)ep1);
+            continue;
+        }
+        if (v0->blockInfo->getHash() == v1->blockInfo->getHash())
+        {
+            logNode("apply_slash: evidence %s same blockInfo", h.str().c_str());
+            continue;
+        }
+        auto n = cells::getNodeNoCreate(root.get(), db_state.get(), v0->node_validator,
+                                         NULL, b.hb->block_timestamp);
+        if (!n.valid())
+        {
+            logNode("apply_slash: node %s not found", v0->node_validator.container.c_str());
+            slash_votes.erase(v0->node_validator);
+            continue;
+        }
+        if (v0->key_id >= n->bls_keys_count())
+        {
+            logNode("apply_slash: node %s bad keyId %u", v0->node_validator.container.c_str(),
+                    (unsigned)v0->key_id);
+            continue;
+        }
+        if (!v0->verify(n->get_bls_key(v0->key_id)) ||
+            !v1->verify(n->get_bls_key(v1->key_id)))
+        {
+            logNode("apply_slash: evidence %s sig verify failed", h.str().c_str());
+            continue;
+        }
+        if (n->get_slashed_epoch() != 0)
+        {
+            logNode("apply_slash: node %s already slashed at epoch %lld",
+                    v0->node_validator.container.c_str(), (long long)n->get_slashed_epoch());
+            slash_votes.erase(v0->node_validator);
+            continue;
+        }
+        // Стейкеры больше не держат стейк в этой ноде: иначе обратный индекс
+        // staked_in навсегда оставит их «стейкерами» (и GC их не удалит).
+        for (auto &z : n->getStakes())
+        {
+            auto u = cells::getAddressStateNoCreate(root.get(), db_state.get(), z.first,
+                                                     NULL, b.hb->block_timestamp);
+            if (u.valid())
+                u->staked_in.erase(v0->node_validator);
+        }
+        const i128 burned = n->burn_all_stake();
+        n->setEnabled(false);
+        n->set_slashed_epoch(ep0);
+        auto st = cells::getStateNoCreate(root.get(), db_state.get(), NULL, b.hb->block_timestamp);
+        if (!st.valid())
+            throw CommonError("apply_slash: state not found --@#888");
+        st->total_supply -= burned;
+        st->total_stake -= burned;
+        b.emit_block_cmd("slash",
+                EmitObj().s("node", v0->node_validator.container)
+                         .s("key_id", std::to_string((unsigned)v0->key_id))
+                         .s("epoch", std::to_string((long long)ep0))
+                         .s("burned", burned.str()).pack());
+        slash_votes.erase(v0->node_validator);
+        logNode("apply_slash: node=%s keyId=%u epoch=%lld burned=%s",
+                v0->node_validator.container.c_str(), (unsigned)v0->key_id,
+                (long long)ep0, burned.str().c_str());
+    }
+}
+
 THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::HeartBeatREQ> &lc, MsgData::TxCollection* txs)
 {
     MUTEX_INSPECTOR;
@@ -894,6 +1018,8 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
             // bt.pending_fees=i128(0);
         }
     }
+    // Слеши: доказательства эквивокации из оффера применяем до финального merkle.
+    apply_slash_evidence(b);
     // Отключаем ноды, не ответившие на прошлый блок (missed_rounds > missed_rounds_max).
     // Детерминировано: тот же вход prev_block->node_validators на всех нодах.
     // Вызов ДО финального merkle, чтобы enabled/missed_rounds попали в root-хеш блока.
@@ -968,8 +1094,8 @@ void Node::Service::calc_fee_rewards_nodes(b_params &b, const REF_getter<MsgData
     if(b.offer_cert.valid())
     {
         for(auto& n: b.offer_cert->nodes)
-            if(b.meta->isMemberCommitte(n))
-                pay.insert(n);
+            if(b.meta->isMemberCommitte(n.first))
+                pay.insert(n.first);
     }
     if(pay.empty())
     {
@@ -1031,10 +1157,16 @@ bool Node::Service::verify_block_all(const REF_getter<MsgData::ValidateBlockCERT
         i128 stake=i128(0);
         for (auto &z : lc->node_validators)
         {
-            auto n = cells::getNodeNoCreateConst(root.get(), db_state.get(),z);
+            auto n = cells::getNodeNoCreateConst(root.get(), db_state.get(),z.first);
             if(!n.valid())
                 throw CommonError("if(!n.valid()) #00");
-            agg_pk.push_back(n->get_bls_pk());
+            if(z.second >= n->bls_keys_count())
+            {
+                logNode("verify_block_all: bad keyId=%u for %s -> reject",
+                        (unsigned)z.second, z.first.container.c_str());
+                return false;
+            }
+            agg_pk.push_back(n->get_bls_key(z.second));
             stake += n->get_full_stake();
         }
         i128 full_stake=i128(0);
@@ -1089,14 +1221,20 @@ bool Node::Service::verify_block_cert(const REF_getter<MsgData::ValidateBlockCER
     i128 stake=i128(0);
     for(auto& n: c->node_validators)
     {
-        auto p=mf->getBlsPk(n);
-        if(!p)
+        auto nd=cells::getNodeNoCreateConst(root.get(), db_state.get(), n.first);
+        if(!nd.valid())
         {
-            logNode("verify_block_cert: unknown signer %s -> reject", n.container.c_str());
+            logNode("verify_block_cert: unknown signer %s -> reject", n.first.container.c_str());
             return false;
         }
-        pks.push_back(*p);
-        stake+=mf->getPrevStake(n);
+        if(n.second >= nd->bls_keys_count())
+        {
+            logNode("verify_block_cert: bad keyId=%u for %s -> reject",
+                    (unsigned)n.second, n.first.container.c_str());
+            return false;
+        }
+        pks.push_back(nd->get_bls_key(n.second));
+        stake+=mf->getPrevStake(n.first);
     }
     if(pks.empty())
         return false;
@@ -1200,43 +1338,37 @@ REF_getter<MsgData::attachment_data> Node::Service::att_from_cache(const THASH_i
 /// так что 11-байтовый префикс не пересекается с ними и с "...last_block...".
 static const char* CACHE_PREFIX = "___cache___";
 
-void Node::Service::data_cache_add(const THASH_id &h, const REF_getter<MsgData::Base> &p, bool disk)
+void Node::Service::data_cache_add(const THASH_id &h, const REF_getter<MsgData::Base> &p)
 {
     // null в кеш класть нельзя: ключ не появится, а data_cache_get вернёт «нет ключа»,
     // и флаг будет молча не выставлен. Флаги — только MsgData::Integer(1).
     if (!p.valid())
         throw CommonError("data_cache_add: null payload for %s @#455", h.str().c_str());
-    data_cache[h] = {getNow().v, p};
-    if(disk)
+
     {
-        // пишем сразу: смысл записи — пережить падение внутри блока
-        const std::string k=std::string(CACHE_PREFIX)+h.container;
-        _db_to_save b;
-        b.add(k,p->getBuffer());
-        db_state->write_granules_batch(b);
-        data_cache_disk_keys.insert(k);
+        // пишем сразу: смысл записи — пережить падение внутри блока.
+        // Теперь — в отдельную БД кеша (часовые бакеты), а не в state.
+        hour_cache_ensure();
+        hour_cache.put(h.container, p->getBuffer());
     }
     // data_cache_created[h] = getNow().v;
     if (getenv("MTJS_DATA_TRACE"))
         logNode("[data] cached %s type=%s", h.str().c_str(), msgName(p->type));
 }
 
-REF_getter<MsgData::Base> Node::Service::data_cache_get(const THASH_id &h, bool disk)
+REF_getter<MsgData::Base> Node::Service::data_cache_get(const THASH_id &h)
 {
-    auto it = data_cache.find(h);
-    if (it != data_cache.end()) return it->second.second;
 
-    if(!disk) return nullptr;
-    // fallback: запись пережила рестарт внутри блока
-    const std::string k=std::string(CACHE_PREFIX)+h.container;
+    // fallback: ищем в БД кеша (часовые бакеты)
+    hour_cache_ensure();
     std::string buf;
-    if(db_state->getGranule(k,&buf)!=0 || buf.empty()) return nullptr;
+    if(!hour_cache.get(h.container, buf) || buf.empty()) return nullptr;
     inBuffer in(buf);
 
     auto id=in.get_PN();
     REF_getter<MsgData::Base> p=msgFactory.create(id);
     p->unpack(in);
-    data_cache[h]={getNow().v,p};
+
     if (getenv("MTJS_DATA_TRACE"))
         logNode("[data] loaded from disk %s type=%s", h.str().c_str(), msgName(p->type));
     return p;

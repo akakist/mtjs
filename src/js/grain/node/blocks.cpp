@@ -148,6 +148,11 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
         }
     }
 
+    // keyId берём до применения диффов: ключ, которым подписываем голос,
+    // должен быть найден в базовом состоянии (ротация в этом блоке не должна
+    // менять версию, которой мы голосуем).
+    auto base_key_id = my_bls_key_id();
+
     for(auto& z: att_data->diffs)
     {
         if(z.first.size()!=32) throw CommonError("if(z.first.size()!=32)");
@@ -176,9 +181,16 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
         logNode("validate: cannot validate base -> skip vote for %s", b->getHash().str().c_str());
         return;
     }
+    if(!base_key_id)
+    {
+        logNode("validate: my bls key not found in node state -> skip vote for %s",
+                b->getHash().str().c_str());
+        return;
+    }
     REF_getter<MsgData::ValidateBlockRSP> rq=new MsgData::ValidateBlockRSP;
     rq->blockInfo=b;
     rq->node_validator=this_node_name;
+    rq->key_id=*base_key_id;
     rq->sig.sign(my_sk_bls, b->getHash().container);
 
     broadcast_MsgEvent_via_broadcaster(rq.get(),mf->tree_all_nodes);
@@ -234,9 +246,11 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
             stale.push_back({blake2b_hash(old_body).container, old_body});
     }
 
-    int64_t now = getNow().v;
-    for (auto& z : stale)
-        stale_cache[z.first] = { z.second, now };
+    if (!stale.empty()) {
+        hour_cache_ensure();
+        for (auto& z : stale)
+            hour_cache.put(z.first, z.second);
+    }
 
     // Перед записью: корневая гранула ("") должна быть в батче, и её хеш
     // должен совпадать с new_root_hash1 коммитируемого блока. Иначе запись
@@ -283,6 +297,10 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
     sendEvent(ServiceEnum::BlockStreamer, new bcEvent::StreamBlock(ba, att, this));
 
     prev_block=ba;
+    // Точечная чистка кеша по известному хешу: дифф блока уже применён в состояние.
+    if (hour_cache.opened() && prev_block.valid() && prev_block->blockInfo.valid()
+        && prev_block->blockInfo->att_data_hash.container.size())
+        hour_cache.erase(prev_block->blockInfo->att_data_hash.container);
     // Диагностика утечки: раз в 10 эпох и только на n0, чтобы не шуметь.
     if(this_node_name.container=="n1" && prev_block.valid()
        && prev_block->blockInfo.valid()
@@ -316,11 +334,11 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
             parse("rocksdb.block-cache-usage", bc_mb);
             parse("rocksdb.estimate-table-readers-mem", rd_mb);
         }
-        logNode("MEMSTAT epoch=%lld rss=%ldMB heap=%ldMB mmap=%ldMB arena=%ldMB memtables=%ldMB blockcache=%ldMB readers=%ldMB pool=%zu data_cache=%zu hb_blocks=%zu l_blocks=%zu block_meta=%zu stale_cache=%zu",
+        logNode("MEMSTAT epoch=%lld rss=%ldMB heap=%ldMB mmap=%ldMB arena=%ldMB memtables=%ldMB blockcache=%ldMB readers=%ldMB pool=%zu data_cache=%zu hb_blocks=%zu l_blocks=%zu block_meta=%zu",
                 (long long)prev_block->blockInfo->heart_beat->new_epoch, rss/1024,
                 heap_mb, mmap_mb, arena_mb, mt_mb, bc_mb, rd_mb,
                 transaction_pool.size(), data_cache.size(), hb_blocks.size(),
-                l_blocks.size(), block_meta.size(), stale_cache.size());
+                l_blocks.size(), block_meta.size());
     }
     hb_blocks.erase(ba->blockInfo->heart_beat->getHash());
     l_blocks.clear();
@@ -394,7 +412,7 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
     }
 }
 
-void add_accepted(const REF_getter<MsgData::ValidateBlockRSP> &r,  const NODE_id& n, BlockMetaFull* mf, std::map<THASH_id, REF_getter<MsgData::ValidateBlockCERT> >& accepted, const i128& minstake)
+void add_accepted(const REF_getter<MsgData::ValidateBlockRSP> &r,  const NODE_id& n, BlockMetaFull* mf, std::map<THASH_id, REF_getter<MsgData::ValidateBlockCERT> >& accepted, const i128& minstake, uint32_t src_ver)
 {
     // тот же вариант — это дубль, а не эквивокация
     i128 stake=i128(0);
@@ -406,7 +424,7 @@ void add_accepted(const REF_getter<MsgData::ValidateBlockRSP> &r,  const NODE_id
     {
         for(auto x: z.second->node_validators)
         {
-            stakes[z.first]+=mf->getPrevStake(x);
+            stakes[z.first]+=mf->getPrevStake(x.first);
         }
     }
     for(auto& z:stakes)
@@ -445,7 +463,7 @@ void add_accepted(const REF_getter<MsgData::ValidateBlockRSP> &r,  const NODE_id
         }
     }
     accepted[h]->agg_sig.add(r->sig);
-    accepted[h]->node_validators.insert(n);
+    accepted[h]->node_validators.insert({n, src_ver});
 }
 
 
@@ -476,17 +494,44 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
     // if(!bt.block_status.valid())
     //     throw CommonError("if(!bt.block_status.valid())");
 
-    // auto &n=mf
-    auto pk=mf->getBlsPk(r->node_validator);
-    if(!pk)
+    // Голос подписан ключом версии key_id; проверяем именно им.
+    auto nd_for_pk=cells::getNodeNoCreateConst(root.get(), db_state.get(), r->node_validator);
+    if(!nd_for_pk.valid())
     {
-        logNode("!pk @#$#*");
+        logNode("ValidateBlockRSP: unknown node %s -> skip", r->node_validator.container.c_str());
         return true;
     }
-    if(!r->verify(*pk))
+    if(r->key_id >= nd_for_pk->bls_keys_count())
+    {
+        logNode("ValidateBlockRSP: bad keyId=%u for %s -> skip",
+                (unsigned)r->key_id, r->node_validator.container.c_str());
+        return true;
+    }
+    if(!r->verify(nd_for_pk->get_bls_key(r->key_id)))
     {
         logNode("if(!r->verify(*pk))");
         return true;
+    }
+
+    // Слеш-контейнер: (нода, keyId, эпоха) -> blockInfo_hash -> голос.
+    // Два разных blockInfo в одной эпохе от одной ноды (одной версии ключа) =
+    // доказательство эквивокации.
+    {
+        const int64_t ep = r->blockInfo->heart_beat->new_epoch;
+        const THASH_id bh = r->blockInfo->getHash();
+        auto &by_ep = slash_votes[r->node_validator][r->key_id][ep];
+        auto it = by_ep.find(bh);
+        if (it == by_ep.end())
+        {
+            if (!by_ep.empty())
+            {
+                logErr2("EQUIVOCATION node=%s keyId=%u epoch=%lld blockA=%s blockB=%s",
+                        r->node_validator.container.c_str(), (unsigned)r->key_id,
+                        (long long)ep, by_ep.begin()->first.str().c_str(), bh.str().c_str());
+            }
+            by_ep[bh] = r;
+        }
+        // тот же blockInfo — дубль, ничего не делаем
     }
 
     if(false)
@@ -497,7 +542,9 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
         i128 minstake=i128(0);
         auto vv=cells::getValuesNoCreateConst(root.get(), db_state.get());
         if(vv.valid()) minstake=i128(vv->getValue("validator_min_stake"));
-        add_accepted(r,src_node,mf.get(),bt.m_ValidateBlockCERT,minstake);
+        {
+            add_accepted(r,r->node_validator,mf.get(),bt.m_ValidateBlockCERT,minstake,r->key_id);
+        }
     }
 
 #ifdef DEBUG
@@ -534,8 +581,8 @@ void Node::Service::ALARM_VALIDATE_BLOCK_END()
         i128 stake_committe;
         for(auto& n: z.second->node_validators)
         {
-            auto s=mf->getPrevStake(n);
-            if(mf->isMemberCommitte(n))
+            auto s=mf->getPrevStake(n.first);
+            if(mf->isMemberCommitte(n.first))
             {
                 stake_committe+=s;
             }
@@ -651,7 +698,7 @@ void Node::Service::ALARM_SYNC_REQUIRED()
     // Серт уже есть, поэтому блок не запрашиваем: сразу синк гранул.
     sync_target = pick;
     std::vector<NODE_id> nn;
-    for(auto& z:pick->node_validators) nn.push_back(z);
+    for(auto& z:pick->node_validators) nn.push_back(z.first);
     if(nn.empty()) return;
     auto ip=mf->getIP(nn[rand()%nn.size()]);
     if(!ip) return;

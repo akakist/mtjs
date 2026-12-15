@@ -5,6 +5,7 @@
 /// Имя типа совпадает с msgid, dynamic_cast не используется.
 #define DC_GET(TYPE, HASH) data_cache_get_as<MsgData::TYPE>((HASH), msgid::TYPE)
 
+#include "hour_cache.h"
 #include <atomic>
 #include <functional>
 #include "broadcaster.h"
@@ -271,8 +272,8 @@ namespace Node
 
         bool dl_test_done = false;   // тест-хук MTJS_TEST_DL_FETCH — один раз
 
-        void data_cache_add(const THASH_id &h, const REF_getter<MsgData::Base>& p, bool disk=false);
-        REF_getter<MsgData::Base> data_cache_get(const THASH_id& h, bool disk=false);
+        void data_cache_add(const THASH_id &h, const REF_getter<MsgData::Base>& p);
+        REF_getter<MsgData::Base> data_cache_get(const THASH_id& h);
 
         /// Типизированное доставание из кеша: проверяем msgid->type и делаем
         /// static_cast вместо dynamic_cast (дешевле, и без RTTI-поиска).
@@ -280,7 +281,7 @@ namespace Node
         template<typename T>
         REF_getter<T> data_cache_get_as(const THASH_id& h, int mtype, bool disk=false)
         {
-            auto d=data_cache_get(h, disk);
+            auto d=data_cache_get(h);
             if(!d.valid())
                 return REF_getter<T>();
             if(d->type!=mtype)
@@ -370,6 +371,10 @@ namespace Node
         std::vector<REF_getter<MsgData::TX>>  collectTx();
         THASH_id execute_block(b_params &b,  const REF_getter<MsgData::HeartBeatREQ> &lc, MsgData::TxCollection* txs);
         /// Детерминированный слэш: проверить эвиденс двойной подписи и сжечь стейк.
+        void apply_slash_evidence(b_params &b);
+        /// keyId ключа этой ноды в текущем состоянии (та версия, которой реально
+        /// подписывает my_sk_bls); nullopt — ключа нет в bc_node.
+        std::optional<uint32_t> my_bls_key_id();
 
 
         void calc_fee_rewards_nodes(b_params& t, const REF_getter<MsgData::HeartBeatREQ> &lc, i128 total_fees);
@@ -452,7 +457,17 @@ namespace Node
         bool get_stale(const std::string& hash, std::string& out);
 
         struct StaleEntry { std::string body; int64_t ts; };
-        std::map<std::string, StaleEntry> stale_cache;  // hash -> {body, ts}
+        // Кеш вытесненных гранул: отдельная БД, часовые CF (unixtime/3600).
+        // Слеш-контейнер для доказательств эквивокации:
+        // нода -> keyId -> эпоха -> blockInfo_hash -> голос (ValidateBlockRSP).
+        // Наполняется ПОСЛЕ проверки подписи, до фильтров комитета/кворума.
+        std::map<NODE_id, std::map<uint32_t, std::map<int64_t, std::map<THASH_id, REF_getter<MsgData::ValidateBlockRSP>>>>> slash_votes;
+        // Хеши SlashEvidence, уже разосланных лидером (broadcast один раз).
+        std::set<THASH_id> sent_evidence;
+        void cleanup_slash_votes();
+        static constexpr int64_t SLASH_KEEP_EPOCHS = 8;
+        HourCache hour_cache;
+        void hour_cache_ensure();
         void cleanup_stale(int64_t now);
         static constexpr int64_t STALE_TTL_SEC = 1 * 60;
 

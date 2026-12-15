@@ -9,6 +9,7 @@ namespace MsgData
     /// offer_hash (оффер лидера) и heart_beat раунда. hash(BlockInfo) = сертификат состояния.
     struct BlockInfo: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
 
         static Base* construct()
         {

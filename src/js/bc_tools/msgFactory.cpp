@@ -1,3 +1,5 @@
+#include "md/md_SlashEvidence.h"
+#include "md/md_attachment_data.h"
 #include "msgFactory.h"
 #include "msg.h"
 #include "md/md_HeartBeatREQ.h"
@@ -59,6 +61,8 @@ MsgFactory::MsgFactory()
     registerMsg(msgid::GetContractDataREQ, MsgData::GetContractDataREQ::construct);
     registerMsg(msgid::GetContractDataRSP, MsgData::GetContractDataRSP::construct);
     registerMsg(msgid::BlockDiffValidateREQ, MsgData::BlockDiffValidateREQ::construct);
+    registerMsg(msgid::attachment_data, MsgData::attachment_data::construct);
+    registerMsg(msgid::SlashEvidence, MsgData::SlashEvidence::construct);
     registerMsg(msgid::GetContractREQ, MsgData::GetContractREQ::construct);
     registerMsg(msgid::GetContractRSP, MsgData::GetContractRSP::construct);
 

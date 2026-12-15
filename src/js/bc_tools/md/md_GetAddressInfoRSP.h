@@ -14,6 +14,7 @@ inline outBuffer& operator<<(outBuffer& o, const KeyInfo& k) { k.pack(o); return
 inline inBuffer&  operator>>(inBuffer& in, KeyInfo& k) { k.unpack(in); return in; }
 
 struct GetAddressInfoRSP: public Base, public rsp_status  {
+        THASH_id getHash() const override { return hashPacked(); }
     GetAddressInfoRSP():Base(msgid::GetAddressInfoRSP) { setError(msgcode::NOT_FOUND, "not found"); }
     i128 balance = i128(0);
     int64_t nonce = 0;

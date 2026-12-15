@@ -11,6 +11,7 @@ namespace MsgData
 {
     struct ValidateBlockRSP: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
 
         static Base* construct()
         {
@@ -23,6 +24,10 @@ namespace MsgData
         REF_getter<BlockInfo> blockInfo;
         blst_cpp::Signature sig;
         NODE_id node_validator;
+        // keyId: версия ключа ноды, которой подписан голос. Подпись по-прежнему
+        // только над blockInfo->getHash(); key_id нужен, чтобы проверять голос
+        // по нужной версии ключа (в т.ч. после ротации и в SlashEvidence).
+        uint32_t key_id = 0;
 
 
         void update(Blake2bHasher& h) const
@@ -30,6 +35,7 @@ namespace MsgData
             blockInfo->update(h);
             h.update(sig.serialize());
             h.update(node_validator.container);
+            h.update(std::to_string(key_id));
 
 
         }
@@ -41,6 +47,7 @@ namespace MsgData
             b<<blockInfo;
             b<<sig;
             b<<node_validator;
+            b<<key_id;
         }
         void unpack(inBuffer& b) final
         {
@@ -49,6 +56,7 @@ namespace MsgData
             b>>blockInfo;
             b>>sig;
             b>>node_validator;
+            b>>key_id;
         }
         void sign(const blst_cpp::SecretKey &sk)
         {

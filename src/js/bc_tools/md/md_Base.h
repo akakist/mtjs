@@ -39,13 +39,18 @@ namespace MsgData
             XPASS;
             return o.asString()->container;
         }
-        virtual void update(Blake2bHasher& h) const = 0;
+        virtual THASH_id getHash() const = 0;   // идентичность объекта; каждый тип реализует явно
 
-        THASH_id getHash() const
+    protected:
+        // Канонический хеш: хеш упакованной гранулы. pack() пишет длины (put_PSTR)
+        // и type (домен-тег), поэтому сериализация инъективна, а подпись нельзя
+        // перенести между типами сообщений.
+        THASH_id hashPacked() const
         {
-            MUTEX_INSPECTOR;
+            outBuffer b;
+            pack(b);
             Blake2bHasher h;
-            update(h);
+            h.update(b.data(), b.size());
             THASH_id r;
             r.container=h.final();
             return r;

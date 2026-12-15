@@ -12,6 +12,7 @@ namespace MsgData
     /// Кворум: >67% стейка комитета И >67% всего стейка по одному и тому же хешу.
     struct ValidateBlockCERT: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
 
         ValidateBlockCERT()
             : Base(msgid::ValidateBlockCERT),
@@ -24,7 +25,7 @@ namespace MsgData
             return new ValidateBlockCERT();
         }
         REF_getter<BlockInfo> blockInfo;
-        std::set<NODE_id> node_validators;
+        std::map<NODE_id,uint32_t> node_validators;
         blst_cpp::AggregateSignature agg_sig;
         void update(Blake2bHasher& h) const;
         void pack(outBuffer& b) const final;
@@ -57,7 +58,7 @@ inline void MsgData::ValidateBlockCERT::update(Blake2bHasher &h) const
     blockInfo->update(h);
     for (auto &z : node_validators)
     {
-        h.update(z.container);
+        h.update(z.first.container); h.update(std::to_string(z.second));
     }
 }
 

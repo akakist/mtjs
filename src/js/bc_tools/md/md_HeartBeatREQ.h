@@ -7,6 +7,7 @@ namespace MsgData
 {
     struct HeartBeatREQ: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
 
         HeartBeatREQ():Base(msgid::HeartBeatREQ)
         {

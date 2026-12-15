@@ -1,4 +1,6 @@
 #define OPENSSL_SUPPRESS_DEPRECATED
+#include "blst_cp.h"
+#include "s_ed.h"
 #include <quickjs.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -144,6 +146,8 @@ JSValue js_get_contract(JSContext *ctx, JSValueConst this_val, int argc, JSValue
     op->broadcaster->sendEvent(ServiceEnum::Timer,
                                new timerEvent::SetAlarm(Timers::TIMER_ClientMsg_TIMEDOUT, toRef(hash.container), NULL, to, op->listener_));
 
+    
+    
     auto &pd = op->node_req_promises[hash.container];
     pd.ctx = ctx;
     JSValue prom[2];
@@ -229,6 +233,81 @@ JSValue js_tx_subscribe(JSContext *ctx, JSValueConst this_val, int argc, JSValue
     return JS_UNDEFINED;
 }
 ////////////////
+
+// mtjs.node_create_params({name, ip, owner, bls_sk, ed_sk, ttl}) -> {name, ip, ttl, pk_ed, pk_bls, pop_bls, pop_ed}
+// Собирает параметры node_create вместе с PoP (в JS нет BLS, поэтому подписи делает C++).
+// owner — hex-адрес владельца (sender будущей транзакции).
+JSValue js_node_create_params(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    JSScope<10, 10> scope(ctx);
+    if (argc != 1 || !JS_IsObject(argv[0]))
+        return JS_ThrowInternalError(ctx, "node_create_params: one object argument expected");
+    JSValue params = argv[0];
+    auto get_str = [&](const char *k, std::string &out)->bool {
+        JSValue v = JS_GetPropertyStr(ctx, params, k);
+        scope.addValue(v);
+        if (!JS_IsString(v)) return false;
+        out = scope.toStdString(v);
+        return true;
+    };
+    std::string name, ip, owner_hex, bls_sk_hex, ed_sk_hex;
+    if (!get_str("name", name) || !get_str("ip", ip) || !get_str("owner", owner_hex)
+        || !get_str("bls_sk", bls_sk_hex) || !get_str("ed_sk", ed_sk_hex))
+        return JS_ThrowInternalError(ctx, "node_create_params: name, ip, owner, bls_sk, ed_sk required");
+    int64_t ttl = 0;
+    {
+        JSValue v = JS_GetPropertyStr(ctx, params, "ttl");
+        scope.addValue(v);
+        if (JS_IsNumber(v)) JS_ToInt64(ctx, &ttl, v);
+    }
+    std::string owner_bin, bls_sk_bin, ed_sk_bin;
+    try {
+        owner_bin = base16::decode(owner_hex);
+        bls_sk_bin = base16::decode(bls_sk_hex);
+        ed_sk_bin = base16::decode(ed_sk_hex);
+    } catch (const std::exception &e) {
+        return JS_ThrowInternalError(ctx, "node_create_params: bad hex: %s", e.what());
+    }
+    if (owner_bin.size() != 32 || bls_sk_bin.size() != 32 || ed_sk_bin.size() != 64)
+        return JS_ThrowInternalError(ctx, "node_create_params: bad key length");
+
+    blst_cpp::SecretKey bsk;
+    blst_cpp::PublicKey bpk;
+    blst_cpp::Signature bsig;
+    std::string pk_bls_bin, pk_ed_bin, pop_bls_bin, pop_ed_bin;
+    try {
+        bsk.deserialize(bls_sk_bin);
+        bpk = blst_cpp::PublicKey(bsk);
+        pk_bls_bin = bpk.serialize();
+        pk_ed_bin = public_key(KEY_ED25519, ed_sk_bin);
+
+        outBuffer pb;
+        pb << std::string("PoP|v1|");
+        pb << owner_bin;
+        pb << name;
+        pb << pk_bls_bin;
+        pb << pk_ed_bin;
+        THASH_id digest = blake2b_hash(pb.asString()->container);
+
+        bsig.sign(bsk, digest.container);
+        pop_bls_bin = bsig.serialize();
+        pop_ed_bin = sign(Key{0, KEY_ED25519, ""}, ed_sk_bin, digest.container);
+    } catch (const std::exception &e) {
+        return JS_ThrowInternalError(ctx, "node_create_params: %s", e.what());
+    }
+
+    JSValue res = JS_NewObject(ctx);
+    scope.addValue(res);
+    JS_SetPropertyStr(ctx, res, "name", JS_NewString(ctx, name.c_str()));
+    JS_SetPropertyStr(ctx, res, "ip", JS_NewString(ctx, ip.c_str()));
+    JS_SetPropertyStr(ctx, res, "ttl", JS_NewInt64(ctx, ttl));
+    JS_SetPropertyStr(ctx, res, "pk_ed", JS_NewString(ctx, base16::encode(pk_ed_bin).c_str()));
+    JS_SetPropertyStr(ctx, res, "pk_bls", JS_NewString(ctx, base16::encode(pk_bls_bin).c_str()));
+    JS_SetPropertyStr(ctx, res, "pop_bls", JS_NewString(ctx, base16::encode(pop_bls_bin).c_str()));
+    JS_SetPropertyStr(ctx, res, "pop_ed", JS_NewString(ctx, base16::encode(pop_ed_bin).c_str()));
+    return res;
+}
+
 JSValue js_tx_submit(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
     // logErr2("js_tx_submit");
@@ -300,6 +379,7 @@ JSValue js_tx_submit(JSContext *ctx, JSValueConst this_val, int argc, JSValueCon
     op->broadcaster->sendEvent(ServiceEnum::Timer, new timerEvent::SetAlarm(Timers::TIMER_ClientMsg_TIMEDOUT, toRef(hash.container), NULL, timeout, op->listener_));
 
     // op->node_tx_cb.emplace(hash.container,JSValueGuard(ctx,JS_DupValue(ctx,argv[5])));
+    
     auto &pd = op->node_req_promises[hash.container];
     pd.ctx = ctx;
     JSValue prom[2];
@@ -340,6 +420,7 @@ JSValue js_get_address_info(JSContext *ctx, JSValueConst, int argc, JSValueConst
     op->broadcaster->sendEvent(ServiceEnum::Timer,
                                new timerEvent::SetAlarm(Timers::TIMER_ClientMsg_TIMEDOUT, toRef(hash.container), NULL, to, op->listener_));
 
+    
     auto &pd = op->node_req_promises[hash.container];
     pd.ctx = ctx;
     JSValue prom[2];
@@ -400,7 +481,8 @@ JSValue js_get_user_nonce(JSContext *ctx, JSValueConst this_val, int argc, JSVal
 
     op->broadcaster->sendEvent(ServiceEnum::Timer, new timerEvent::SetAlarm(Timers::TIMER_ClientMsg_TIMEDOUT, toRef(hash.container), NULL, to, op->listener_));
 
-    auto &pd = op->node_req_promises[hash.container];
+     
+   auto &pd = op->node_req_promises[hash.container];
     pd.ctx = ctx;
 
     JSValue prom[2];
@@ -537,6 +619,7 @@ JSValue js_get_node_info(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     op->broadcaster->sendEvent(ServiceEnum::Timer,
                                new timerEvent::SetAlarm(Timers::TIMER_ClientMsg_TIMEDOUT, toRef(hash.container), NULL, to, op->listener_));
 
+    
     auto &pd = op->node_req_promises[hash.container];
     pd.ctx = ctx;
     JSValue prom[2];
@@ -570,6 +653,7 @@ JSValue js_get_nodes(JSContext *ctx, JSValueConst this_val, int argc, JSValueCon
     op->broadcaster->sendEvent(ServiceEnum::Timer,
                                new timerEvent::SetAlarm(Timers::TIMER_ClientMsg_TIMEDOUT, toRef(hash.container), NULL, to, op->listener_));
 
+    
     auto &pd = op->node_req_promises[hash.container];
     pd.ctx = ctx;
     JSValue prom[2];
@@ -603,6 +687,7 @@ JSValue js_get_values(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     op->broadcaster->sendEvent(ServiceEnum::Timer,
                                new timerEvent::SetAlarm(Timers::TIMER_ClientMsg_TIMEDOUT, toRef(hash.container), NULL, to, op->listener_));
 
+    
     auto &pd = op->node_req_promises[hash.container];
     pd.ctx = ctx;
     JSValue prom[2];
@@ -640,6 +725,7 @@ JSValue js_get_contract_data(JSContext *ctx, JSValueConst this_val, int argc, JS
     op->broadcaster->sendEvent(ServiceEnum::Timer,
                                new timerEvent::SetAlarm(Timers::TIMER_ClientMsg_TIMEDOUT, toRef(hash.container), NULL, to, op->listener_));
 
+    
     auto &pd = op->node_req_promises[hash.container];
     pd.ctx = ctx;
     JSValue prom[2];
@@ -685,6 +771,8 @@ JSValue js_call_view(JSContext *ctx, JSValueConst this_val, int argc, JSValueCon
     op->broadcaster->sendEvent(ServiceEnum::Timer,
                                new timerEvent::SetAlarm(Timers::TIMER_ClientMsg_TIMEDOUT, toRef(hash.container), NULL, to, op->listener_));
 
+                                   
+
     auto &pd = op->node_req_promises[hash.container];
     pd.ctx = ctx;
     JSValue prom[2];
@@ -719,6 +807,7 @@ JSValue js_get_state(JSContext *ctx, JSValueConst this_val, int argc, JSValueCon
     op->broadcaster->sendEvent(ServiceEnum::Timer,
                                new timerEvent::SetAlarm(Timers::TIMER_ClientMsg_TIMEDOUT, toRef(hash.container), NULL, to, op->listener_));
 
+    
     auto &pd = op->node_req_promises[hash.container];
     pd.ctx = ctx;
     JSValue prom[2];
@@ -777,6 +866,7 @@ JSValue js_get_granule(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
     op->broadcaster->sendEvent(ServiceEnum::Timer,
                                new timerEvent::SetAlarm(Timers::TIMER_ClientMsg_TIMEDOUT, toRef(hash.container), NULL, to, op->listener_));
 
+    
     auto &pd = op->node_req_promises[hash.container];
     pd.ctx = ctx;
     JSValue prom[2];
@@ -814,6 +904,7 @@ JSValue js_get_granule_lite(JSContext *ctx, JSValueConst this_val, int argc, JSV
     op->broadcaster->sendEvent(ServiceEnum::Timer,
                                new timerEvent::SetAlarm(Timers::TIMER_ClientMsg_TIMEDOUT, toRef(hash.container), NULL, to, op->listener_));
 
+    
     auto &pd = op->node_req_promises[hash.container];
     pd.ctx = ctx;
     JSValue prom[2];
@@ -864,6 +955,7 @@ JSValue js_scan_expired(JSContext *ctx, JSValueConst, int argc, JSValueConst *ar
     op->broadcaster->sendEvent(ServiceEnum::Timer,
                                new timerEvent::SetAlarm(Timers::TIMER_ClientMsg_TIMEDOUT, toRef(hash.container), NULL, 30.0, op->listener_));
 
+    
     auto &pd = op->node_req_promises[hash.container];
     pd.ctx = ctx;
     JSValue prom[2];
@@ -971,6 +1063,9 @@ void js_register_add_instance(JSContext *ctx, JSValue &mtjs_obj)
     JS_SetPropertyStr(ctx, mtjs_obj, "addInstance",       JS_NewCFunction(ctx, js_add_instance,       "addInstance", 2));
     JS_SetPropertyStr(ctx, mtjs_obj, "killInstance",     JS_NewCFunction(ctx, js_kill_instance,     "killInstance", 1));
     JS_SetPropertyStr(ctx, mtjs_obj, "tx_submit",         JS_NewCFunction(ctx, js_tx_submit,          "tx_submit", 7));
+    JS_SetPropertyStr(ctx, mtjs_obj, "node_create_params", JS_NewCFunction(ctx, js_node_create_params, "node_create_params", 1));
+    // node_update принимает те же параметры (name, ip, pk_*, pop_*): тот же msg_pop.
+    JS_SetPropertyStr(ctx, mtjs_obj, "node_update_params", JS_NewCFunction(ctx, js_node_create_params, "node_update_params", 1));
     JS_SetPropertyStr(ctx, mtjs_obj, "tx_subscribe",      JS_NewCFunction(ctx, js_tx_subscribe,       "tx_subscribe", 2));
     JS_SetPropertyStr(ctx, mtjs_obj, "get_user_nonce",    JS_NewCFunction(ctx, js_get_user_nonce,     "get_user_nonce", 3));
     JS_SetPropertyStr(ctx, mtjs_obj, "tx_wait_block",     JS_NewCFunction(ctx, js_tx_wait_block,      "tx_wait_block", 3));

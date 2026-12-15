@@ -38,6 +38,7 @@ namespace MsgData
 {
     struct attachment_data: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
         attachment_data():Base(msgid::attachment_data)
         {
 
@@ -47,6 +48,8 @@ namespace MsgData
         std::map<NODE_id,int64_t> rewards;
         std::vector<THASH_id> tx_hashes;
         std::map<std::string,std::string> diffs;
+
+        static Base* construct() { return new attachment_data(); }
 
         void pack(outBuffer& b) const final
         {

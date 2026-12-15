@@ -1,3 +1,4 @@
+#include "s_ed.h"
 #include <fcntl.h>
 #include <optional>
 #include <yyjson.h>
@@ -116,6 +117,41 @@ std::optional<std::string> Node::Service::execute_node_update(yyjson_val *params
     err=yy_get_string(params,"ip",ip);
     if(err) return err;
 
+    // Ключи: те же параметры, что у node_create (pk_bls/pub keys + PoP).
+    // Если ключи совпадают с текущими — новую версию не добавляем.
+    std::string pk_ed, pk_bls;
+    err=yy_get_string(params,"pk_ed",pk_ed); if(err) return err;
+    err=yy_get_string(params,"pk_bls",pk_bls); if(err) return err;
+    std::string pk_ed_bin, pk_bls_bin;
+    err=yy_decode_hex(pk_ed,"pk_ed",pk_ed_bin,32); if(err) return err;
+    err=yy_decode_hex(pk_bls,"pk_bls",pk_bls_bin,48); if(err) return err;
+    blst_cpp::PublicKey bls;
+    try { bls.deserialize(pk_bls_bin); } catch (const std::exception&) { return "pk_bls: invalid"; }
+    if (blst_p1_is_inf(bls.raw())) return "pk_bls: infinity";
+    if (!blst_p1_in_g1(bls.raw())) return "pk_bls: not in subgroup";
+
+    std::string pop_bls_hex,pop_ed_hex;
+    err=yy_get_string(params,"pop_bls",pop_bls_hex); if(err) return err;
+    err=yy_get_string(params,"pop_ed",pop_ed_hex); if(err) return err;
+    std::string pop_bls_bin,pop_ed_bin;
+    err=yy_decode_hex(pop_bls_hex,"pop_bls",pop_bls_bin,96); if(err) return err;
+    err=yy_decode_hex(pop_ed_hex,"pop_ed",pop_ed_bin,64); if(err) return err;
+    {
+        outBuffer pb;
+        pb << std::string("PoP|v1|");
+        pb << t.senderAddress.addr;
+        pb << name.container;
+        pb << pk_bls_bin;
+        pb << pk_ed_bin;
+        THASH_id digest=blake2b_hash(pb.asString()->container);
+        blst_cpp::Signature bsig;
+        try { bsig.deserialize(pop_bls_bin); } catch (const std::exception&) { return "pop_bls: invalid"; }
+        if(!bsig.verify(bls,digest.container)) return "pop_bls: verify failed";
+        if(!verify_ed_pk(pk_ed_bin,pop_ed_bin,digest.container)) return "pop_ed: verify failed";
+    }
+    if (pk_ed_bin != nn->get_ed_pk() || bls.serialize() != nn->get_bls_pk().serialize())
+        nn->add_keys(bls, pk_ed_bin);
+
     {
         nn->set_ip(ip);
         b.emit_cmd(t.tx_id, seqId, "node_change_ip", EmitObj().s("node", name.container).s("ip", ip).pack());
@@ -163,6 +199,31 @@ std::optional<std::string> Node::Service::execute_node_create(yyjson_val *params
     blst_cpp::PublicKey bls;
     try { bls.deserialize(pk_bls_bin); }   // точка не на кривой
     catch (const std::exception&) { return "pk_bls: invalid"; }
+    if (blst_p1_is_inf(bls.raw())) return "pk_bls: infinity";
+    if (!blst_p1_in_g1(bls.raw())) return "pk_bls: not in subgroup";
+
+    // PoP: подпись ключами ноды (bls_sk и ed_sk) над "PoP|v1||owner|name|bls_pk|ed_pk".
+    // Транзакция подписана ключом владельца — это авторизация, а не владение ключами ноды.
+    std::string pop_bls_hex,pop_ed_hex;
+    err=yy_get_string(params,"pop_bls",pop_bls_hex); if(err) return err;
+    err=yy_get_string(params,"pop_ed",pop_ed_hex); if(err) return err;
+    std::string pop_bls_bin,pop_ed_bin;
+    err=yy_decode_hex(pop_bls_hex,"pop_bls",pop_bls_bin,96); if(err) return err;
+    err=yy_decode_hex(pop_ed_hex,"pop_ed",pop_ed_bin,64); if(err) return err;
+    {
+        outBuffer pb;
+        pb << std::string("PoP|v1|");
+        pb << t.senderAddress.addr;
+        pb << name.container;
+        pb << pk_bls_bin;
+        pb << pk_ed_bin;
+        THASH_id digest=blake2b_hash(pb.asString()->container);
+        blst_cpp::Signature bsig;
+        try { bsig.deserialize(pop_bls_bin); } catch(const std::exception&) { return "pop_bls: invalid"; }
+        if(!bsig.verify(bls,digest.container)) return "pop_bls: verify failed";
+        if(pk_ed_bin.size()!=32) return "pk_ed: invalid";
+        if(!verify_ed_pk(pk_ed_bin,pop_ed_bin,digest.container)) return "pop_ed: verify failed";
+    }
 
     auto n = cells::addNode(root.get(),db_state.get(),name, t.roll, t.b->hb->block_timestamp);
     if(!n.valid()) return "addNode failed";

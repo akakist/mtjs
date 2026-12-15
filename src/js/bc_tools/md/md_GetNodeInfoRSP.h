@@ -10,6 +10,7 @@ namespace MsgData
 {
     struct GetNodeInfoRSP: public Base, public rsp_status
     {
+        THASH_id getHash() const override { return hashPacked(); }
         GetNodeInfoRSP():Base(msgid::GetNodeInfoRSP) { setError(msgcode::NOT_FOUND, "not found"); }
         NODE_id name;
         ADDRESS_id owner;

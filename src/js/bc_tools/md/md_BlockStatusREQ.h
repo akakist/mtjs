@@ -12,6 +12,7 @@ namespace MsgData
 {
     struct Integer: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
         Integer(int64_t v):Base(msgid::Integer),value(v) {}
         Integer():Base(msgid::Integer),value(0) {}
         static Base* construct() { return new Integer(); }

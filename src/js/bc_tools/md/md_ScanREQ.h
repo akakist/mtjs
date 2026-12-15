@@ -5,6 +5,7 @@ namespace MsgData
 {
     struct ScanREQ: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
         ScanREQ():Base(msgid::ScanREQ) {}
         THASH_id from;       // dbid, с которого начать (пусто = с начала)
         int64_t max_sec = 5; // лимит времени сканирования

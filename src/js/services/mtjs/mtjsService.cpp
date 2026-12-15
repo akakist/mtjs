@@ -570,12 +570,12 @@ bool MTJS::Service::CommandEntered(const telnetEvent::CommandEntered *e)
 // #include "quickjspp.hpp"
 bool MTJS::Service::AddTxRSP(const bcEvent::AddTxRSP* e)
 {
+    MUTEX_INSPECTOR;
 
-
-
+    logErr2("AddTxRSP: tx_hash %s",e->tx_hash.str().c_str());
     auto it = opaque.node_req_promises.find(e->tx_hash.container);
     if (it == opaque.node_req_promises.end())
-        throw CommonError("if(it==opaque.node_req_promises.end())");
+        throw CommonError("if(it==opaque.node_req_promises.end()) "+_DMI());
 
 
     // msg::transaction_added_rsp r;
@@ -776,7 +776,7 @@ bool MTJS::Service::ClientMsgReply(const bcEvent::ClientMsgReply *e)
     // logErr2("ClientMsgReply");
     auto it = opaque.node_req_promises.find(e->hash_of_request.container);
     if (it == opaque.node_req_promises.end())
-        throw CommonError("if(it==opaque.node_req_promises.end())");
+        throw CommonError("if(it==opaque.node_req_promises.end())" + _DMI());
 
     inBuffer in(e->msg);
     auto p = in.get_PN();

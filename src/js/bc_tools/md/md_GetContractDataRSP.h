@@ -5,6 +5,7 @@ namespace MsgData
 {
     struct GetContractDataRSP: public Base, public rsp_status
     {
+        THASH_id getHash() const override { return hashPacked(); }
         GetContractDataRSP():Base(msgid::GetContractDataRSP) { setError(msgcode::NOT_FOUND, "not found"); }
         std::string contract;
         std::string key;

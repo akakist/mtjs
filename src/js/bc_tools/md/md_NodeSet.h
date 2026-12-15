@@ -48,6 +48,7 @@ namespace MsgData
     }
     struct NodeSet: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
 
         static Base* construct()
         {

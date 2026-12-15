@@ -4,6 +4,7 @@
 #include "rsp_status.h"
 namespace MsgData {
 struct GetAddressInfoREQ: public Base  {
+        THASH_id getHash() const override { return hashPacked(); }
     GetAddressInfoREQ():Base(msgid::GetAddressInfoREQ) {}
     ADDRESS_id addr;
     void update(Blake2bHasher& h) const { h.update(addr.addr);  }

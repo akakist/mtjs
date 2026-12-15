@@ -8,6 +8,7 @@ namespace MsgData
     // Список всех нод: name -> "ip:port" (RPC-адрес из bc_node.ip).
     struct GetNodesRSP: public Base, public rsp_status
     {
+        THASH_id getHash() const override { return hashPacked(); }
         GetNodesRSP():Base(msgid::GetNodesRSP) { setError(msgcode::NOT_FOUND, "not found"); }
         std::map<std::string, std::string> nodes;
         void update(Blake2bHasher& h) const

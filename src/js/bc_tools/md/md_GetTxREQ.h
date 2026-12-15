@@ -6,6 +6,7 @@ namespace MsgData
 {
     struct GetTxREQ: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
 
         GetTxREQ():Base(msgid::GetTxREQ),hb(new MsgData::HeartBeatREQ())
         {

@@ -6,6 +6,7 @@ namespace MsgData
 {
     struct GetGranuleRSP: public Base, public rsp_status
     {
+        THASH_id getHash() const override { return hashPacked(); }
         GetGranuleRSP():Base(msgid::GetGranuleRSP)
         {
             // По умолчанию — "не найдено": незаполненный RSP не должен

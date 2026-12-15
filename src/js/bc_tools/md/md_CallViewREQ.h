@@ -5,6 +5,7 @@ namespace MsgData
 {
     struct CallViewREQ: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
         CallViewREQ():Base(msgid::CallViewREQ) {}
         CONTRACT_id contract;
         std::string view;          // имя view

@@ -6,6 +6,7 @@ namespace MsgData
 {
     struct GetUserNonceREQ: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
 
         GetUserNonceREQ():Base(msgid::GetUserNonceREQ)
         {

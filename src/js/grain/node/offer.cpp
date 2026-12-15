@@ -1,6 +1,7 @@
 #include "nodeService.h"
 #include "tools_mt.h"
 #include "proceed_merkle_on_transaction_pool_hashers.h"
+#include "md/md_SlashEvidence.h"
 
 bool Node::Service::PushOfferCERT(const MsgData::PushOfferCERT* r, const NODE_id & src_node, const route_t& route)
 {
@@ -111,19 +112,23 @@ bool Node::Service::verify_pushOfferCERT(const REF_getter<MsgData::PushOfferCERT
             std::vector<blst_cpp::PublicKey> pks;
             for(auto& n: c->nodes)
             {
-                auto p=mf->getBlsPk(n);
-                if(!p)
+                auto nd=cells::getNodeNoCreateConst(root.get(), db_state.get(), n.first);
+                if(!nd.valid())
                 {
-
-                    logNode("if(!p) 2");
+                    logNode("if(!nd.valid()) 2");
                     return false;
-
                 }
-                pks.push_back(*p);
-
-                if(mf->isMemberCommitte(n))
+                if(n.second >= nd->bls_keys_count())
                 {
-                    stake+=mf->getPrevStake(n);
+                    logNode("verify_pushOfferCERT: bad keyId=%u for %s -> reject",
+                            (unsigned)n.second, n.first.container.c_str());
+                    return false;
+                }
+                pks.push_back(nd->get_bls_key(n.second));
+
+                if(mf->isMemberCommitte(n.first))
+                {
+                    stake+=mf->getPrevStake(n.first);
                 }
             }
             if(!c->agg_sig.verify(pks,c->offer_hash.container))
@@ -248,12 +253,21 @@ bool Node::Service::PushOfferREQ(const MsgData::PushOfferREQ *r, const NODE_id &
             logNode("PushOfferRSP: cannot validate base -> skip reply");
             return true;
         }
-        REF_getter<MsgData::PushOfferRSP> z=new MsgData::PushOfferRSP;
-        z->offer_hash=h;
-        z->sig.sign(my_sk_bls,h.container);
-        pass_NodeMsgRSP(z.get(),poppedFrontRoute(route));
-        hbs.replied_offer=true;
-        bt.pushOfferREQ=r;
+        auto kid=my_bls_key_id();
+        if(kid)
+        {
+            REF_getter<MsgData::PushOfferRSP> z=new MsgData::PushOfferRSP;
+            z->offer_hash=h;
+            z->key_id=*kid;
+            z->sig.sign(my_sk_bls,h.container);
+            pass_NodeMsgRSP(z.get(),poppedFrontRoute(route));
+            hbs.replied_offer=true;
+            bt.pushOfferREQ=r;
+        }
+        else
+        {
+            logNode("PushOfferREQ: my bls key not found in node state -> skip RSP");
+        }
     }
     
     data_cache_add(r->getHash(),r);
@@ -272,22 +286,23 @@ bool Node::Service::PushOfferRSP(const MsgData::PushOfferRSP* r, const NODE_id &
         logNode("if(r->offer_hash != bt.pushOfferCERT->offer_hash)");
         return true;
     }
-    auto p=mf->getBlsPk(src_node);
-    if(!p)
+    auto nd=cells::getNodeNoCreateConst(root.get(), db_state.get(), src_node);
+    if(!nd.valid() || r->key_id >= nd->bls_keys_count())
     {
-        logNode("if(!p) %s",src_node.container.c_str());
+        logNode("PushOfferRSP: bad node/keyId (%s,%u) -> skip",
+                src_node.container.c_str(), (unsigned)r->key_id);
         return true;
     }
     
 
-    if(!r->sig.verify(*p,r->offer_hash.container))
+    if(!r->sig.verify(nd->get_bls_key(r->key_id),r->offer_hash.container))
     {
         logNode("if(r->sig.verify(*p,r->offer_hash.container))");
         return true;
     }
     if(!bt.pushOfferCERT->nodes.count(src_node))
     {
-        bt.pushOfferCERT->nodes.insert(src_node);
+        bt.pushOfferCERT->nodes.insert({src_node, r->key_id});
         bt.pushOfferCERT->agg_sig.add(r->sig);
     }
     sendEvent(ServiceEnum::Timer,new timerEvent::ResetAlarm(timers::ALARM_OFFER_END,NULL,NULL,0.05,this));
@@ -296,7 +311,7 @@ bool Node::Service::PushOfferRSP(const MsgData::PushOfferRSP* r, const NODE_id &
 void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offer,const REF_getter<MsgData::HeartBeatREQ> & hb)
 {
     MUTEX_INSPECTOR;
-    logNode("process_offer");
+    // logNode("process_offer");
     // Тела берём из коллекции по ссылке. Нет коллекции -> исполнять нечего.
     REF_getter<MsgData::TxCollection> col;
     if(offer->txs_hash.container.size())
@@ -316,6 +331,18 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
         col=new MsgData::TxCollection;   // пустой блок
     }
 
+    // SlashEvidence едет по хешу в оффере. Нет объекта — исполнить блок
+    // нельзя (иначе у одних нод слеш применится, у других нет): skip execution.
+    for(auto &h: offer->slash_evidence)
+    {
+        auto ev=DC_GET(SlashEvidence, h);
+        if(!ev.valid())
+        {
+            logNode("process_offer: no SlashEvidence %s -> skip execution", h.str().c_str());
+            return;
+        }
+    }
+
     DBG(logNode("void Node::Service::process_offer"));
     // Батч — общий на ноду и может содержать остатки прошлой попытки/раунда.
     // Исполнение должно начинаться с чистого батча, иначе new_root зависит
@@ -324,6 +351,7 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
     auto prev_root_hash=prev_root_hash_Z();
     b_params b;
     b.meta=getMetaFull();
+    b.pushOfferREQ=offer;
     
     bool err = false;
 
@@ -396,6 +424,8 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
             DBG(logNode("process_offer: offer_cert %s nodes=%zu",
                     b.offer_cert->getHash().str().c_str(), (size_t)b.offer_cert->nodes.size()));
         }
+        // keyId голоса — по базовому состоянию до исполнения блока.
+        auto base_key_id = my_bls_key_id();
         auto new_root_hash = execute_block(b, b.hb,col.get());
                 
         std::map<std::string, std::string> diffs;
@@ -452,10 +482,18 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
         data_cache_add(b.att_data->getHash(),b.att_data.get());
 
         rsp->node_validator = this_node_name;
-        rsp->sign(my_sk_bls);
+        if(!base_key_id)
+        {
+            logNode("process_offer: my bls key not found in node state -> skip vote for %s",
+                    blockInfo->getHash().str().c_str());
+        }
+        else
+        {
+            rsp->key_id=*base_key_id;
+            rsp->sign(my_sk_bls);
 
-
-        broadcast_MsgEvent_via_broadcaster(rsp.get(),b.meta->tree_all_nodes);
+            broadcast_MsgEvent_via_broadcaster(rsp.get(),b.meta->tree_all_nodes);
+        }
         // pass_NodeMsgRSP(rsp.get(), route);
     }
 #ifdef MEMLEAK_CHECK

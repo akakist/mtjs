@@ -64,12 +64,16 @@ bool Node::Service::ClientMsg(const bcEvent::ClientMsg *e)
     MUTEX_INSPECTOR;
     inBuffer in(e->msg);
 // logNode("ClientMsg");
+
     auto p = in.get_PN();
     REF_getter<MsgData::Base> b = msgFactory.create(p);
     b->unpack(in);
+
     auto hash = b->getHash();
     // SYNCING: пока нода синкается — Get*REQ → 503 (CallView/GetGranule/Scan — не 503)
+
     if (false && is_syncing_state_req(p)) {   // режим синка убран: 503 больше не отдаём
+    MUTEX_INSPECTOR;
         auto rsp = make_syncing_rsp(p);
         if (rsp.valid()) {
             auto* rs = dynamic_cast<rsp_status*>(rsp.get());
@@ -78,11 +82,14 @@ bool Node::Service::ClientMsg(const bcEvent::ClientMsg *e)
             return true;
         }
     }
+
     try {   // ← try/catch: root может быть устаревшим (Node записал блок, InvalidateRoot ещё не обработан) → hash not matched → throw
+    MUTEX_INSPECTOR;
         switch(p)
         {
         case msgid::GetGranuleREQ:
         {
+    MUTEX_INSPECTOR;
             auto pp = (MsgData::GetGranuleREQ*)b.get();
             REF_getter<MsgData::GetGranuleRSP> rsp = new MsgData::GetGranuleRSP;
 
@@ -124,6 +131,7 @@ bool Node::Service::ClientMsg(const bcEvent::ClientMsg *e)
             break;
         }
         case msgid::GetAddressInfoREQ: {
+    MUTEX_INSPECTOR;
             // logNode("msgid::GetAddressInfoREQ:");
             auto pp = (MsgData::GetAddressInfoREQ*)b.get();
             REF_getter<MsgData::GetAddressInfoRSP> rsp = new MsgData::GetAddressInfoRSP;
@@ -150,6 +158,7 @@ bool Node::Service::ClientMsg(const bcEvent::ClientMsg *e)
         }
         case msgid::GetUserNonceREQ:
         {
+    MUTEX_INSPECTOR;
             // logNode("msgid::GetUserNonceREQ");
             auto pp=(MsgData::GetUserNonceREQ*) b.get();
             // ▼▼▼ NoCreate — не создаём адрес (спам RPC)
@@ -179,6 +188,7 @@ bool Node::Service::ClientMsg(const bcEvent::ClientMsg *e)
         break;
         case msgid::GetNodesREQ:
         {
+    MUTEX_INSPECTOR;
             REF_getter<MsgData::GetNodesRSP> rsp = new MsgData::GetNodesRSP;
             auto nl = cells::getNodeListNoCreateConst(root.get(), db_state.get());
             if (nl.valid()) {
@@ -195,6 +205,7 @@ bool Node::Service::ClientMsg(const bcEvent::ClientMsg *e)
         }
         case msgid::GetNodeInfoREQ:
         {
+    MUTEX_INSPECTOR;
             auto pp=(MsgData::GetNodeInfoREQ*) b.get();
             REF_getter<MsgData::GetNodeInfoRSP> rsp = new MsgData::GetNodeInfoRSP;
             auto n = cells::getNodeNoCreateConst(root.get(),db_state.get(), pp->node_name);
@@ -217,6 +228,7 @@ bool Node::Service::ClientMsg(const bcEvent::ClientMsg *e)
         }
         case msgid::GetValuesREQ:
         {
+    MUTEX_INSPECTOR;
             REF_getter<MsgData::GetValuesRSP> rsp = new MsgData::GetValuesRSP;
             auto v = cells::getValuesNoCreateConst(root.get(),db_state.get());
             if (v.valid()) {
@@ -230,6 +242,7 @@ bool Node::Service::ClientMsg(const bcEvent::ClientMsg *e)
         }
         case msgid::GetContractDataREQ:
         {
+    MUTEX_INSPECTOR;
             auto pp=(MsgData::GetContractDataREQ*) b.get();
             REF_getter<MsgData::GetContractDataRSP> rsp = new MsgData::GetContractDataRSP;
             rsp->contract = pp->contract.container;
@@ -246,6 +259,7 @@ bool Node::Service::ClientMsg(const bcEvent::ClientMsg *e)
         }
         case msgid::GetContractREQ:
         {
+    MUTEX_INSPECTOR;
             auto pp=(MsgData::GetContractREQ*) b.get();
             REF_getter<MsgData::GetContractRSP> rsp = new MsgData::GetContractRSP;
             rsp->contract = pp->contract;
@@ -269,6 +283,7 @@ bool Node::Service::ClientMsg(const bcEvent::ClientMsg *e)
         // в ClientMsg switch(p):
         case msgid::GetStateREQ:
         {
+    MUTEX_INSPECTOR;
             REF_getter<MsgData::GetStateRSP> rsp = new MsgData::GetStateRSP;
             auto st = cells::getStateNoCreateConst(root.get(), db_state.get());
             if (st.valid()) {
@@ -291,6 +306,7 @@ bool Node::Service::ClientMsg(const bcEvent::ClientMsg *e)
         }
         case msgid::CallViewREQ:
         {
+    MUTEX_INSPECTOR;
             auto pp = (MsgData::CallViewREQ*)b.get();
             REF_getter<MsgData::CallViewRSP> rsp = new MsgData::CallViewRSP;
             DBG(logErr2("[%s] Node CallViewREQ: contract=%s, view=%s, root=%s",
@@ -353,6 +369,7 @@ bool Node::Service::ClientMsg(const bcEvent::ClientMsg *e)
             logErr2("unhanddledf msg %s",msgName(p));
         }
     } catch (std::exception& ex) {
+    MUTEX_INSPECTOR;
         // root устарел (Node записал новый блок, InvalidateRoot ещё не обработан) →
         // перечитать root + сбросить кэш + вернуть error (не timeout)
         DBG(logErr2("GrainReader::ClientMsg std::exception: %s (p=%s) → invalidate root",
@@ -434,20 +451,44 @@ bool Node::Service::ClientMsg(const bcEvent::ClientMsg *e)
 }
 bool Node::Service::get_stale(const std::string& hash, std::string& out)
 {
-    auto it = stale_cache.find(hash);
-    if (it == stale_cache.end()) return false;
-    out = it->second.body;
-    return true;
+    hour_cache_ensure();
+    return hour_cache.get(hash, out);
+}
+
+void Node::Service::hour_cache_ensure()
+{
+    if (!hour_cache.opened())
+        hour_cache.open(db_name + "_cache", 2);
 }
 
 void Node::Service::cleanup_stale(int64_t now)
 {
-    int cnt=0;
-    for (auto it = stale_cache.begin(); it != stale_cache.end(); ) {
-        if (it->second.ts + STALE_TTL_SEC < now) it = stale_cache.erase(it);
+    (void)now;
+    if (hour_cache.opened()) hour_cache.cleanup();
+    cleanup_slash_votes();
+}
+
+void Node::Service::cleanup_slash_votes()
+{
+    const int64_t cur = epoch_current();
+    const int64_t oldest = cur - SLASH_KEEP_EPOCHS;
+    for (auto it = slash_votes.begin(); it != slash_votes.end(); )
+    {
+        auto &by_key = it->second;
+        for (auto kit = by_key.begin(); kit != by_key.end(); )
+        {
+            auto &by_ep = kit->second;
+            for (auto e = by_ep.begin(); e != by_ep.end(); )
+            {
+                if (e->first < oldest) e = by_ep.erase(e);
+                else ++e;
+            }
+            if (by_ep.empty()) kit = by_key.erase(kit);
+            else ++kit;
+        }
+        if (by_key.empty()) it = slash_votes.erase(it);
         else ++it;
     }
-    logNode("[cleanup stale] %d items",cnt);
 }
 
 #include "CDatabaseLiteNode.h"

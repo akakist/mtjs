@@ -8,6 +8,7 @@ namespace MsgData
     // голосов есть, а кворума за один root нет, и снимает свой замок.
     struct UnlockRoundREQ: public Base
     {
+        THASH_id getHash() const override { return hashPacked(); }
         UnlockRoundREQ():Base(msgid::UnlockRoundREQ)
         {
         }
