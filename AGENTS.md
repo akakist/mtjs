@@ -178,6 +178,15 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
   `~/out/build/...`. Перед прогоном сверять `ls -la` на бинарь с временем запуска.
 - **`/tmp` — tmpfs**: при заполнении gcc падает с `Disk quota exceeded`.
   Собирать с `TMPDIR=~/tmp-build`.
+- **Блокирующий `sleep` в JS-цикле → OOM**: `b_test-flood` слал tx с
+  `sleep(5)` из `os` (синхронный) в `while` без `await`; event loop
+  MTJS-сервиса не обрабатывал `AddTxRSP`/таймеры, очередь клиента и
+  `node_tx_cb`/`node_req_promises` росли (~3.5 МБ/блок), RSS дошёл до ~10 ГБ
+  и процесс убило OOM. Нодовые счётчики (state/hour RocksDB, `slash_votes`)
+  при этом были малы. Фикс — `await new Promise(r => setTimeout(r, ...))`
+  в циклах; после него RSS стабилизировался на сотнях МБ. В long-run тестах
+  клиент обязан отдавать управление event loop; отсутствие `MTJSSTAT` —
+  симптом этого же (таймер не обрабатывается).
 
 ## Тесты, которые ловят
 
@@ -185,8 +194,12 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
   независимых отправителей (свои ключи и nonce), периодический минт, автоперезапуск.
   На коротких прогонах всё «тип-топ», этот тест ловит то, что видно только под
   нагрузкой: рост памяти (OOM), залипание лидера на старой эпохе, разъезд баз.
-- Уже поймал: `Killed` (OOM) около 3900 эпохи под ~400 tx/s, `can_validate:
-  base mismatch` от отставшего лидера, `TIMER_BROADCAST_ACK_TIMEDOUT`.
+  В циклах отправителей и периодического funding обязателен
+  `await asyncSleep(...)` — синхронный `sleep` блокирует event loop клиента
+  и даёт OOM (см. Уроки).
+- Уже поймал: `Killed` (OOM) около 3900 эпохи под ~400 tx/s (причина —
+  блокирующий `sleep` в клиентском цикле; после `asyncSleep` RSS стабилизировался),
+  `can_validate: base mismatch` от отставшего лидера, `TIMER_BROADCAST_ACK_TIMEDOUT`.
 - **Главное — не отсутствие ошибок, а способность их ловить.** Тест, который
   валит процесс через несколько тысяч блоков, — это инструмент, а не проблема:
   он даёт точку, где смотреть.
@@ -269,10 +282,11 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
    классов, где `update` намеренно исключал поле, которое `pack` пишет.
    Меняет все хеши — сеть с нуля.
 
-6. **Утечка памяти.** `heap` растёт ~3 МБ/блок при стабильных счётчиках
-   `MEMLEAK_CHECK` (REF-объекты не текут). Подозреваемые: RocksDB (memtables,
-   block cache, table readers) и буферы `std::string/vector`. Смотрим
-   `MEMSTAT memtables=/blockcache=/readers=`, дальше `heaptrack`.
+6. [x] **Утечка памяти на флуде.** Причина — не RocksDB: клиентский JS-цикл
+   `b_test-flood` использовал блокирующий `sleep(5)` без `await`, event loop
+   MTJS не обрабатывал ответы, очередь/`node_tx_cb`/`node_req_promises` росли.
+   После `asyncSleep` RSS стабильно сотни МБ; MEMSTAT-счётчики RocksDB при этом
+   оставались малыми. Подробности — в «Уроках» и «Тестах, которые ловят».
 
 **P2**
 

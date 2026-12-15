@@ -3,7 +3,9 @@
 // Основа — b_test-node.ts: те же 10 нод, но вместо одного цикла от root
 // запускается N параллельных циклов, каждый со своим ключом и своим nonce.
 import * as std from "std";
-import { sleep } from "os";
+function asyncSleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
 function jstr(v) {
     return JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? Number(x) : x));
 }
@@ -85,11 +87,11 @@ const TX_TIMEOUT = 1; // не ждём финализации: поток важ
                 mysql_sock=/run/mysqld/mysqld.sock
         `);
     }
-    sleep(200);
+    await asyncSleep(200);
     console.log("Start");
     const rootAddr = mtjs.addr_from_name("root");
     try {
-        sleep(2000);
+        await asyncSleep(2000);
         // пополнение: mint + transfer каждому отправителю
         async function fundAll() {
             try {
@@ -109,10 +111,10 @@ const TX_TIMEOUT = 1; // не ждём финализации: поток важ
             }
         }
         await fundAll();
-        sleep(3000);
+        await asyncSleep(3000);
         // периодическое пополнение, чтобы поток не иссякал
         (async () => { while (true) {
-            sleep(30000);
+            await asyncSleep(30000);
             await fundAll();
         } })();
         let sent = 0, failed = 0;
@@ -156,7 +158,7 @@ const TX_TIMEOUT = 1; // не ждём финализации: поток важ
                         }
                         catch (e2) { }
                     }
-                    sleep(SLEEP_MS);
+                    await asyncSleep(SLEEP_MS);
                 }
             })();
         }

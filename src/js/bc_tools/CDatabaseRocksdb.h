@@ -19,20 +19,18 @@ struct CDatabaseRocksdb: public IDatabase
             if (!parent.empty()) std::filesystem::create_directories(parent, ec);
         }
 
-        // В тестовом харнессе в одном процессе живут 10 нод, и у каждой —
-        // две RocksDB (state + hour_cache). Поэтому лимиты на одну БД должны
-        // быть небольшими: всё умножается на число экземпляров.
+        // Восстановленная рабочая конфигурация state-БД (888c460, ноябрь):
+        // 256 МБ × 6 memtables, block cache 256 МБ. HourCache рядом
+        // ограничен отдельно.
         rocksdb::Options options;
         options.create_if_missing = true;
 
-        // Memtable: до 32 МБ × 2 на БД.
-        options.write_buffer_size = 32 * 1024 * 1024;
-        options.max_write_buffer_number = 2;
-        options.min_write_buffer_number_to_merge = 1;
+        options.write_buffer_size = 256 * 1024 * 1024;
+        options.max_write_buffer_number = 6;
+        options.min_write_buffer_number_to_merge = 2;
 
-        // Block cache: 32 МБ на БД.
         rocksdb::LRUCacheOptions cache_opts;
-        cache_opts.capacity = 32 * 1024 * 1024;
+        cache_opts.capacity = 256 * 1024 * 1024;
         cache_opts.num_shard_bits = 4;
         std::shared_ptr<rocksdb::Cache> block_cache = rocksdb::NewLRUCache(cache_opts);
 
@@ -41,17 +39,16 @@ struct CDatabaseRocksdb: public IDatabase
         table_opts.filter_policy.reset(rocksdb::NewBloomFilterPolicy(10, false));
         options.table_factory.reset(rocksdb::NewBlockBasedTableFactory(table_opts));
 
-        options.max_total_wal_size = 128 * 1024 * 1024;
-        options.level0_file_num_compaction_trigger = 8;
+        options.max_total_wal_size = 512 * 1024 * 1024;
+        options.level0_file_num_compaction_trigger = 32;
         options.level0_slowdown_writes_trigger = 64;
         options.level0_stop_writes_trigger = 96;
-        options.target_file_size_base = 64 * 1024 * 1024;
+        options.target_file_size_base = 128 * 1024 * 1024;
         options.optimize_filters_for_hits = true;
         options.compaction_pri = rocksdb::kMinOverlappingRatio;
-        options.max_background_jobs = 2;
-        options.max_background_compactions = 1;
-        options.max_background_flushes = 1;
-        options.max_open_files = 128;
+        options.max_background_jobs = 12;
+        options.max_background_compactions = 6;
+        options.max_background_flushes = 4;
 
 
 
@@ -86,34 +83,24 @@ struct CDatabaseRocksdb: public IDatabase
 
 int write_granules_batch(const _db_to_save &v) override
 {
-    const size_t CHUNK = 10000;
-
     rocksdb::WriteOptions wo;
     wo.disableWAL = false;   // WAL есть (durable при падении процесса)
     wo.sync = false;         // не fsync (быстро)
 
-    size_t n = 0;
+    // Один WriteBatch на весь блок: RocksDB публикует его атомарно.
+    // Раньше батч резался на куски по 10000 клеток; падение между ними
+    // оставляло в БД часть состояния при уже сдвинутом prev_block.
     rocksdb::WriteBatch batch;
-    auto flush = [&]() -> bool {
-        if (batch.Count() == 0) return true;
-        auto s = db_ptr->Write(wo, &batch);
-        if (!s.ok()) {
-            std::cerr << "write batch: " << s.ToString() << "\n";
-            return false;
-        }
-        batch.Clear();
-        return true;
-    };
+    for (const auto& key : v.erases) batch.Delete(key);
+    for (const auto& [key, data] : v.cells) batch.Put(key, data);
+    if (batch.Count() == 0) return 0;
 
-    for (const auto& key : v.erases) {
-        batch.Delete(key);
-        if (++n % CHUNK == 0 && !flush()) return 1;
+    auto s = db_ptr->Write(wo, &batch);
+    if (!s.ok()) {
+        std::cerr << "write batch: " << s.ToString() << "\n";
+        return 1;
     }
-    for (const auto& [key, data] : v.cells) {
-        batch.Put(key, data);
-        if (++n % CHUNK == 0 && !flush()) return 1;
-    }
-    return flush() ? 0 : 1;
+    return 0;
 }
 
 

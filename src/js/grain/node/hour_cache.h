@@ -33,11 +33,11 @@ public:
         rocksdb::Options opt;
         opt.create_if_missing = true;
         opt.create_missing_column_families = true;
-        opt.max_open_files = 128;
+        opt.max_open_files = 64;
         opt.max_background_jobs = 1;
 
         rocksdb::LRUCacheOptions cache_opts;
-        cache_opts.capacity = 16 * 1024 * 1024;
+        cache_opts.capacity = 8 * 1024 * 1024;
         cache_opts.num_shard_bits = 4;
         block_cache = rocksdb::NewLRUCache(cache_opts);
 
@@ -153,7 +153,7 @@ private:
     rocksdb::ColumnFamilyOptions make_cf_options() const
     {
         rocksdb::ColumnFamilyOptions o;
-        o.write_buffer_size = 16 * 1024 * 1024;
+        o.write_buffer_size = 8 * 1024 * 1024;
         o.max_write_buffer_number = 2;
         o.min_write_buffer_number_to_merge = 1;
         rocksdb::BlockBasedTableOptions table_opts;

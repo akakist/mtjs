@@ -430,9 +430,39 @@ bool MTJS::Service::TickTimer(const timerEvent::TickTimer *e)
     JSScope<10, 10> scope(js_ctx);
     if (e->tid == Timers::TIMER_REPORT_MEM)
     {
-        // printf("REPORT_MEM MTJS ");
-        // dump_memory_usage(js_rt);
-        // printf("\n");
+        JSMemoryUsage mu{};
+        JS_ComputeMemoryUsage(js_rt, &mu);
+
+        const size_t async_q = opaque.async_deque.valid() ? opaque.async_deque->size() : 0;
+        size_t servers=0, ws_cb=0, timers_ref=0, timers_unref=0, block_services=0;
+        if (rconf.valid())
+        {
+            servers = rconf->servers.size();
+            for (auto &s : rconf->servers)
+                if (s.second.valid() && s.second->typ == server_conf_base::TYPE_HTTP)
+                    ws_cb += static_cast<server_conf_http*>(s.second.get())->ws_callbacks.size();
+            timers_ref = rconf->timers.timers_refed.size();
+            timers_unref = rconf->timers.timers_unrefed.size();
+            block_services = rconf->block_services.size();
+        }
+        logErr2("MTJSSTAT evq=%zu async_q=%zu rpc_srv=%zu rpc_cli=%zu telnet=%d tx_wait=%zu req_prom=%zu tx_cb=%zu tx_sub_cb=%d servers=%zu ws_cb=%zu timers_ref=%zu timers_unref=%zu block_services=%zu threads=%zu thread_cnt=%zu js_alloc_n=%zu js_malloc=%lldMB js_used=%lldMB js_objs=%lld js_strs=%lld js_atoms=%lld js_arrays=%lld js_shapes=%lld",
+                getPendingCount(), async_q,
+                opaque.rpc_on_srv_callbacks.size(),
+                opaque.rpc_on_cli_callbacks.size(),
+                (int)opaque.telnet_callback.has_value(),
+                opaque.tx_wait_promises.size(),
+                opaque.node_req_promises.size(),
+                opaque.node_tx_cb.size(),
+                (int)opaque.tx_subscription_cb.has_value(),
+                servers, ws_cb, timers_ref, timers_unref, block_services,
+                thread_pool.size(), thread_cnt, allocs.size(),
+                (long long)(mu.malloc_size / (1024*1024)),
+                (long long)(mu.memory_used_size / (1024*1024)),
+                (long long)mu.obj_count,
+                (long long)mu.str_count,
+                (long long)mu.atom_count,
+                (long long)mu.array_count,
+                (long long)mu.shape_count);
         return true;
     }
     else if (e->tid == Timers::TIMER_INTERVAL)
@@ -572,7 +602,7 @@ bool MTJS::Service::AddTxRSP(const bcEvent::AddTxRSP* e)
 {
     MUTEX_INSPECTOR;
 
-    logErr2("AddTxRSP: tx_hash %s",e->tx_hash.str().c_str());
+    // logErr2("AddTxRSP: tx_hash %s",e->tx_hash.str().c_str());
     auto it = opaque.node_req_promises.find(e->tx_hash.container);
     if (it == opaque.node_req_promises.end())
         throw CommonError("if(it==opaque.node_req_promises.end()) "+_DMI());

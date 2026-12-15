@@ -276,8 +276,19 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
     DBG(logNode("commit: write_granules_batch START cells=%zu", (size_t)db_to_save_Z.cells.size()));
     {
         auto tw=getNow();
-        db_state->write_granules_batch(db_to_save_Z);
+        const int wrc=db_state->write_granules_batch(db_to_save_Z);
         DBG(logNode("commit: write_granules_batch END took %lld us", (long long)(getNow().v - tw.v)));
+        if (wrc != 0)
+        {
+            // Батч один, поэтому RocksDB либо записал всё, либо ничего.
+            // Не двигаем prev_block и возвращаем дерево к состоянию из БД;
+            // иначе память и диск разойдутся и нода уйдёт в форк.
+            logNode("commit: state write FAILED rc=%d -> abort commit, reload root", wrc);
+            db_to_save_Z.clear();
+            local_deletes.clear();
+            root=getRoot(db_state.get(), prev_block);
+            throw CommonError("commit: state write failed rc=%d", wrc);
+        }
     }
     if (!local_deletes.empty()) {
         int skipped = 0;

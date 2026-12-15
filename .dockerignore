@@ -1,0 +1,21 @@
+.git
+.gitignore
+.DS_Store
+
+# Build output and local test state must not enter the image/context.
+src/build
+src/js/ts/dist/db*
+src/js/ts/dist/storage
+src/js/ts/dist/keys_test.json
+src/js/ts/dist/genesis.json
+src/js/ts/dist/gym/keys_test.json
+src/js/ts/dist/bad
+src/js/ts/dist/1
+src/js/ts/dist/111*
+src/js/ts/dist/z*
+src/js/ts/dist/tree_all_nodes
+src/js/ts/dist/tsconfig.tsbuildinfo
+**/*.log
+**/*.o
+**/*.a
+**/node_modules

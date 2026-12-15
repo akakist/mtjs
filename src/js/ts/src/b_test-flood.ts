@@ -3,7 +3,10 @@
 // Основа — b_test-node.ts: те же 10 нод, но вместо одного цикла от root
 // запускается N параллельных циклов, каждый со своим ключом и своим nonce.
 import * as std from "std";
-import { sleep } from "os";
+
+function asyncSleep(ms: number): Promise<void> {
+    return new Promise<void>(resolve => setTimeout(() => resolve(), ms));
+}
 
 function jstr(v: any): string {
     return JSON.stringify(v, (_k: string, x: any) => (typeof x === "bigint" ? Number(x) : x));
@@ -78,13 +81,13 @@ const TX_TIMEOUT = 1;     // не ждём финализации: поток в
                 mysql_sock=/run/mysqld/mysqld.sock
         `);
     }
-    sleep(200);
+    await asyncSleep(200);
     console.log("Start");
 
     const rootAddr = mtjs.addr_from_name("root");
 
     try {
-        sleep(2000);
+        await asyncSleep(2000);
 
         // пополнение: mint + transfer каждому отправителю
         async function fundAll() {
@@ -102,9 +105,9 @@ const TX_TIMEOUT = 1;     // не ждём финализации: поток в
             } catch (e: any) { console.log("fund err: " + String(e)); }
         }
         await fundAll();
-        sleep(3000);
+        await asyncSleep(3000);
         // периодическое пополнение, чтобы поток не иссякал
-        (async () => { while (true) { sleep(30000); await fundAll(); } })();
+        (async () => { while (true) { await asyncSleep(30000); await fundAll(); } })();
 
         let sent = 0, failed = 0;
 
@@ -143,7 +146,7 @@ const TX_TIMEOUT = 1;     // не ждём финализации: поток в
                             nonceNum = Number(ui.nonce);
                         } catch (e2: any) { }
                     }
-                    sleep(SLEEP_MS);
+                    await asyncSleep(SLEEP_MS);
                 }
             })();
         }
