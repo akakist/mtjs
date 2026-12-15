@@ -232,9 +232,11 @@ async function main() {
         check(st === "err", "deep tx params: status err");
         check(es.indexOf("nested deeper") >= 0, "deep tx params: errstr mentions 'nested deeper' (got: " + es + ")");
     }
-    // C3h: глубокие params RPC-запроса
+    // C3h: глубокие params RPC-запроса. 100 > MAX_PACK_DEPTH (64), но 30000
+    // валит рекурсивный клиентский packer ещё до запроса; серверный лимит
+    // проверяется и на 100.
     {
-        const D = 30000;
+        const D = 100;
         console.log("\n[query params nested " + D + " levels deep]");
         const r = await view("127.0.0.1:2306", "q", deepObj(D), 15);
         check(r !== null && r.error === true, "deep query params: the query fails");

@@ -8,7 +8,7 @@
 - C++ (билд-хост, Linux): `ssh <build-host> 'cd ~/mtjs/src/build && make -j16'`
 - TS контракты: `cd ~/mtjs/src/js/tsi && ./r.sh` (tsc -b)
 - TS тесты: `cd ~/mtjs/src/js/ts && ./r.sh` (tsc -b)
-- Полный регресс: `cd /tmp/regress && ./b_run-all.sh` (26 тестов)
+- Полный регресс: `cd /tmp/regress && ./b_run-all.sh` (37 тестов)
 - Кластер вручную: `cd /tmp/regress && ./restart2.sh` (10 нод, свежая БД), лог `cluster.log`
 - Правки — в `mtjs/` (рабочая копия внутри workspace); сборка локальная на маке (`make -j8`).
   На маке нужны Homebrew-зависимости; CMakeLists добавляет `/opt/homebrew/{include,lib}` (if(APPLE)).

@@ -151,6 +151,8 @@ interface KeyPair {
         ): Promise<AddTxRsp>;
 
         generate_keypair(type?: number): KeyPair;
+        node_create_params(p: { name: string; ip: string; owner: string; bls_sk: string; ed_sk: string; ttl?: number }): { name: string; ip: string; ttl: number; pk_ed: string; pk_bls: string; pop_bls: string; pop_ed: string };
+        node_update_params(p: { name: string; ip: string; owner: string; bls_sk: string; ed_sk: string }): { name: string; ip: string; ttl: number; pk_ed: string; pk_bls: string; pop_bls: string; pop_ed: string };
         tx_subscribe(nodeaddr: string, callback: (block: Block) => void): void;
         tx_wait_block(nodeaddr: string, tx_hash_hex: string, timeout: number): Promise<Block>;
         get_block(nodeaddr: string, timeout: number): Promise<Block>;

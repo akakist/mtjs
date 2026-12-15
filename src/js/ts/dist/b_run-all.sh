@@ -18,7 +18,6 @@ TESTS=(
     chk-subscribe-unsubscribe.js
     chk-state.js
     chk-state1.js
-    chk-t14-values.js
     chk-t15-contract-data.js
     chk-t9-node-info.js
     chk-block-failed.js
@@ -26,18 +25,25 @@ TESTS=(
     chk-block-happy.js
     chk-block-timeout.js
     chk-caller.js
+    chk-callview.js
+    chk-callview-loop.js
+    chk-create-address.js
     chk-gas-reentry.js
     chk-contract-boundary.js
     chk-contract-values.js
-    chk-delete-granule.js
+    chk-contract-ttl.js
+    chk-gc.js
+    chk-granule-lite.js
+    chk-keypair.js
+    chk-resurrect.js
     chk-ttl.js
-    chk-gym-live.js
-    chk-gym-buy.js
-    chk-gym-emits.js
-    chk-gym-rollback.js
-    chk-gym-interrupt.js
-    chk-gym-2nodes.js
-    chk-gym-balance.js
+    gym/chk-gym-live.js
+    gym/chk-gym-buy.js
+    gym/chk-gym-emits.js
+    gym/chk-gym-rollback.js
+    gym/chk-gym-interrupt.js
+    gym/chk-gym-2nodes.js
+    gym/chk-gym-balance.js
     chk-vote-all.js
 )
 

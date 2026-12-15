@@ -220,22 +220,25 @@ async function main() {
 
     // ============================================================
     // [t6] node_create с BLS (generate_keypair(3)) + ed25519 (generate_keypair(0))
+    // node_create требует PoP; C++-хелпер собирает pk/pop по owner/name.
     // ============================================================
-    console.log("\n[t6] node_create с generate_keypair(3).pk (BLS)");
+    console.log("\n[t6] node_create с generate_keypair(3).pk (BLS) + PoP");
     const kpB = mtjs.generate_keypair(3);   // BLS
     const kpE = mtjs.generate_keypair(0);   // ed25519
     const nodeName = "n_keypair_test_" + Date.now();
     {
+        const params = mtjs.node_create_params({
+            name: nodeName,
+            ip: "127.0.0.1:9999",
+            owner: rootAddr,
+            bls_sk: kpB.sk,
+            ed_sk: kpE.sk,
+            ttl: 100000,
+        });
         const { rsp, block } = await submitAndWait(rootSk, rootAddr, [
-            { contract: "root", method: "node_create", params: {
-                name: nodeName,
-                ip: "127.0.0.1:9999",
-                pk_ed: kpE.pk,
-                pk_bls: kpB.pk,
-                ttl: 100000,
-            } },
+            { contract: "root", method: "node_create", params },
         ]);
-        check(block.status(rsp.tx_hash) === "ok", "node_create with BLS ok (errstr=" + (block.errstr(rsp.tx_hash)||"") + ")");
+        check(block.status(rsp.tx_hash) === "ok", "node_create with BLS+PoP ok (errstr=" + (block.errstr(rsp.tx_hash)||"") + ")");
     }
     {
         const ni = await mtjs.get_node_info(node, nodeName, 3);

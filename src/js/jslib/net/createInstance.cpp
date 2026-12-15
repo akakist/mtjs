@@ -297,7 +297,8 @@ JSValue js_node_create_params(JSContext *ctx, JSValueConst this_val, int argc, J
     }
 
     JSValue res = JS_NewObject(ctx);
-    scope.addValue(res);
+    JSValueGuard _res_guard(ctx, res);
+    if (JS_IsException(res)) return res;
     JS_SetPropertyStr(ctx, res, "name", JS_NewString(ctx, name.c_str()));
     JS_SetPropertyStr(ctx, res, "ip", JS_NewString(ctx, ip.c_str()));
     JS_SetPropertyStr(ctx, res, "ttl", JS_NewInt64(ctx, ttl));
@@ -305,7 +306,7 @@ JSValue js_node_create_params(JSContext *ctx, JSValueConst this_val, int argc, J
     JS_SetPropertyStr(ctx, res, "pk_bls", JS_NewString(ctx, base16::encode(pk_bls_bin).c_str()));
     JS_SetPropertyStr(ctx, res, "pop_bls", JS_NewString(ctx, base16::encode(pop_bls_bin).c_str()));
     JS_SetPropertyStr(ctx, res, "pop_ed", JS_NewString(ctx, base16::encode(pop_ed_bin).c_str()));
-    return res;
+    return _res_guard.release();
 }
 
 JSValue js_tx_submit(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)

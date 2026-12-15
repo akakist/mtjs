@@ -4,7 +4,7 @@
 // запускается N параллельных циклов, каждый со своим ключом и своим nonce.
 import * as std from "std";
 function asyncSleep(ms) {
-    return new Promise(resolve => setTimeout(resolve, ms));
+    return new Promise(resolve => setTimeout(() => resolve(), ms));
 }
 function jstr(v) {
     return JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? Number(x) : x));
