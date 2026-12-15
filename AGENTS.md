@@ -87,7 +87,7 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
 - rpcService-сокеты (stale Session) — исторически отложено.
 - `chk-state1`: `tx_count` состояния не растёт (ячейка состояния читается детачнутой).
 
-## Текущий консенсус (ветка `new_consensus`)
+## Текущий консенсус (ветка `main`)
 
 Полное описание — в `CONSENSUS.md`. Ключевые инварианты:
 
@@ -300,14 +300,14 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
 - висячие ссылки (п.7);
 - утечка памяти (п.6).
 
-- [ ] **Версии ключей ноды (ротация через добавление ключа).** Решение:
-  ключи добавляются версиями (`bc_node` хранит vector), подпись по умолчанию —
-  **последняя** версия; в сертах список подписантов становится
-  `pair<NODE_id, uint32_t key_version>`; проверка берёт pk версии из состояния
-  на базе серта. Старые версии остаются валидными (смешанный агрегат в момент
-  ротации сходится). Спека: CONSENSUS.md, «Key versions (rotation by adding
-  keys)». Требует: правки трёх сертов, `bc_node`, кворума/наград/слэшинга,
-  tx добавления ключа с PoP нового ключа.
+- [x] **Версии ключей ноды (ротация через добавление ключа).** Сделано:
+  ключи добавляются версиями (`bc_node` хранит vector); в сертах
+  `map<NODE_id, uint32_t keyId>`; голоса `BlockStartRSP`, `PushOfferRSP` и
+  `ValidateBlockRSP` несут `keyId`, проверка берёт pk этой версии из состояния
+  на базе серта; `node_update` добавляет новый ключ с PoP. Старые версии
+  остаются валидными (смешанный агрегат в момент ротации сходится). Спека:
+  CONSENSUS.md, «Key versions (rotation by adding keys)». Тест на ротацию
+  ключей/PoP ещё не написан.
 
 
 ## Перед релизом
@@ -320,26 +320,33 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
   устаревшие/противоречащие править.
 - Закомментированный код пользователь чистит сам.
 
-## Слешинг (в работе)
+## Слешинг (сделан, без теста)
 
-- **Контейнер** `slash_votes` в сервисе: `NODE_id -> epoch -> blockInfo_hash -> ValidateBlockRSP`.
+- **Контейнер** `slash_votes` в сервисе:
+  `NODE_id -> keyId -> epoch -> blockInfo_hash -> ValidateBlockRSP`.
   Наполняется в обработчике ValidateBlockRSP ПОСЛЕ проверки подписи и ДО фильтров
   комитета/кворума. Два разных blockInfo одной ноды (одной версии ключа) в одной
   эпохе = эквивокация.
 - **Чистка**: по эпохам, `epoch < epoch_current() - 8` (KEEP=8), из `cleanup_stale`.
   Эпоха, а не время: дубль может прийти и после коммита.
-- **SlashEvidence** (MsgData): вектор из 2 ValidateBlockRSP одной ноды.
-  Content-addressed; едет в кеш по хешу.
+- **SlashEvidence** (MsgData): вектор из не менее 2 ValidateBlockRSP одной ноды;
+  у голосов есть `keyId`. Content-addressed; едет в кеш по хешу.
 - **Оффер**: `PushOfferREQ::slash_evidence` — vector<THASH_id> (пусто = 1 байт).
   Хеши входят в хеш оффера.
 - **Рассылает только лидер** (при сборке оффера): смотрит `slash_votes`, формирует
-  SlashEvidence, broadcast, хеши в оффер. Остальные — принимают в data_cache.
+  SlashEvidence по (нода, keyId, эпоха), broadcast один раз (`sent_evidence`),
+  хеши кладёт в каждый оффер. Остальные — принимают в data_cache.
   Византийский лидер может не включить — включит следующий лидер.
-- **Идемпотентность**: в bc_node нужен признак применения слеша.
-  Решение: поле `slashed_epoch` (0 = не наказана) в bc_node. Если стоит — evidence
-  по этой ноде игнорируется (повторно не жжём), и после рестарта это видно.
-  Это же и есть «как зафиксировать, что слеш применён».
-- **Наказание**: сжечь стейк ноды (full_stake = 0), enabled = false, slashed_epoch.
-  Владельца не трогаем (он стейкает с других адресов).
-- **Осталось**: применение в execute_block (до финального merkle), дедуп рассылки
-  лидером (sent_evidence), локальная чистка slash_votes.erase(node) после применения.
+- **Идемпотентность**: поле `slashed_epoch` (0 = не наказана) в bc_node. Если
+  стоит — evidence по этой ноде игнорируется (повторно не жжём), и после рестарта
+  это видно. Это же и есть «как зафиксировать, что слеш применён».
+- **Применение** (в `execute_block` до финального merkle): проверка всех голосов
+  evidence (их не менее двух; одна нода/keyId/эпоха, минимум два разных blockInfo,
+  подписи валидны ключом этой версии); сжечь стейк ноды (`burn_all_stake`, full_stake = 0), почистить `staked_in` у
+  стейкеров, `enabled = false`, `slashed_epoch = эпоха`,
+  `total_supply/total_stake -= burned`, emit `slash`. Владельца не трогаем
+  (он стейкает с других адресов). Затем локально `slash_votes.erase(node)`.
+- **Отсутствующее evidence** — skip execution в `process_offer` (как с TxCollection);
+  **невалидное** — log + игнор (не валит блок).
+- **Осталось**: тест слешинга (кластерный и/или юнит-тест). Double offer/double hb
+  evidence пока не собираются — сделана только двойная подпись ValidateBlockRSP.

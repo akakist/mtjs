@@ -19,59 +19,39 @@ struct CDatabaseRocksdb: public IDatabase
             if (!parent.empty()) std::filesystem::create_directories(parent, ec);
         }
 
+        // В тестовом харнессе в одном процессе живут 10 нод, и у каждой —
+        // две RocksDB (state + hour_cache). Поэтому лимиты на одну БД должны
+        // быть небольшими: всё умножается на число экземпляров.
         rocksdb::Options options;
         options.create_if_missing = true;
-        // rocksdb::Options options;
 
-        // 1. Memtable (буфер записи) — минимизируем
-        options.write_buffer_size = 128 * 1024 * 1024; // 16 MB (вместо 64 MB)
-        options.max_write_buffer_number = 2; // Максимум 2 memtable = 32 MB
+        // Memtable: до 32 МБ × 2 на БД.
+        options.write_buffer_size = 32 * 1024 * 1024;
+        options.max_write_buffer_number = 2;
+        options.min_write_buffer_number_to_merge = 1;
 
-        // 2. Block cache (кэш чтения) — основной потребитель
+        // Block cache: 32 МБ на БД.
         rocksdb::LRUCacheOptions cache_opts;
-        cache_opts.capacity = 256 * 1024 * 1024; // 256 MB (вместо 512 MB)
-        cache_opts.num_shard_bits = 4; // Меньше шардов = меньше оверхед
+        cache_opts.capacity = 32 * 1024 * 1024;
+        cache_opts.num_shard_bits = 4;
         std::shared_ptr<rocksdb::Cache> block_cache = rocksdb::NewLRUCache(cache_opts);
 
         rocksdb::BlockBasedTableOptions table_opts;
         table_opts.block_cache = block_cache;
-        table_opts.filter_policy.reset(rocksdb::NewBloomFilterPolicy(10, false)); // Bloom filter
+        table_opts.filter_policy.reset(rocksdb::NewBloomFilterPolicy(10, false));
         options.table_factory.reset(rocksdb::NewBlockBasedTableFactory(table_opts));
 
-        // 3. WAL — минимизируем
-        options.max_total_wal_size = 256 * 1024 * 1024; // 32 MB (вместо 128 MB)
-
-        // 4. Compaction — агрессивнее сбрасываем на диск
-        options.level0_file_num_compaction_trigger = 8; // Начинаем compaction раньше
-        options.target_file_size_base = 64 * 1024 * 1024; // 32 MB файлы (вместо 64 MB)
-
-        // 5. Дополнительные оптимизации для экономии памяти
-        options.optimize_filters_for_hits = true; // Меньше памяти на фильтры
-        options.compaction_pri = rocksdb::kMinOverlappingRatio; // Эффективнее compaction
-
-////////////
-// ── Memtable ──
-options.write_buffer_size = 256 * 1024 * 1024;   // 128 MB (было 64)
-options.max_write_buffer_number = 6;              // 6 memtable = 768 MB (было 384)
-options.min_write_buffer_number_to_merge = 2;
-
-// ── Block cache ──
-cache_opts.capacity = 256 * 1024 * 1024;          // 256 MB (было 128)
-
-// ── WAL ── (на диске, не память)
-options.max_total_wal_size = 512 * 1024 * 1024;   // 512 MB (было 256)
-
-// ── Compaction ──
-options.level0_file_num_compaction_trigger = 32;   // было 24
-options.level0_slowdown_writes_trigger = 64;       // было 48
-options.level0_stop_writes_trigger = 96;           // было 72
-options.target_file_size_base = 128 * 1024 * 1024; // 128 MB (было 64)
-
-// ── Background ──
-options.max_background_jobs = 12;                  // было 8
-options.max_background_compactions = 6;            // было 4
-options.max_background_flushes = 4;                // было 2
-///////////
+        options.max_total_wal_size = 128 * 1024 * 1024;
+        options.level0_file_num_compaction_trigger = 8;
+        options.level0_slowdown_writes_trigger = 64;
+        options.level0_stop_writes_trigger = 96;
+        options.target_file_size_base = 64 * 1024 * 1024;
+        options.optimize_filters_for_hits = true;
+        options.compaction_pri = rocksdb::kMinOverlappingRatio;
+        options.max_background_jobs = 2;
+        options.max_background_compactions = 1;
+        options.max_background_flushes = 1;
+        options.max_open_files = 128;
 
 
 

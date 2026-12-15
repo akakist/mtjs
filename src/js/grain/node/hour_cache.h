@@ -5,6 +5,8 @@
 // Чтение: текущий час, затем предыдущие (keep штук). Старые бакеты дропаются.
 #include <rocksdb/db.h>
 #include <rocksdb/options.h>
+#include <rocksdb/cache.h>
+#include <rocksdb/table.h>
 #include <map>
 #include <memory>
 #include <string>
@@ -26,9 +28,18 @@ public:
         path = path_;
         keep = keep_hours;
 
+        // На одну ноду приходится две БД (state + этот кеш), поэтому лимиты
+        // на один HourCache должны быть небольшими. Block cache общий на все CF.
         rocksdb::Options opt;
         opt.create_if_missing = true;
         opt.create_missing_column_families = true;
+        opt.max_open_files = 128;
+        opt.max_background_jobs = 1;
+
+        rocksdb::LRUCacheOptions cache_opts;
+        cache_opts.capacity = 16 * 1024 * 1024;
+        cache_opts.num_shard_bits = 4;
+        block_cache = rocksdb::NewLRUCache(cache_opts);
 
         // собираем существующие семейства
         std::vector<std::string> names;
@@ -42,8 +53,9 @@ public:
                 throw CommonError("HourCache open list %s", s.ToString().c_str());
         }
 
+        auto cf_opts = make_cf_options();
         std::vector<rocksdb::ColumnFamilyDescriptor> desc;
-        desc.push_back(rocksdb::ColumnFamilyDescriptor(rocksdb::kDefaultColumnFamilyName, rocksdb::ColumnFamilyOptions()));
+        desc.push_back(rocksdb::ColumnFamilyDescriptor(rocksdb::kDefaultColumnFamilyName, cf_opts));
         std::vector<std::string> numeric_names;
         for (auto &n : names)
         {
@@ -51,7 +63,7 @@ public:
             // только числовые имена (это часовые бакеты)
             try { std::stoll(n); } catch (...) { continue; }
             numeric_names.push_back(n);
-            desc.push_back(rocksdb::ColumnFamilyDescriptor(n, rocksdb::ColumnFamilyOptions()));
+            desc.push_back(rocksdb::ColumnFamilyDescriptor(n, cf_opts));
         }
 
         std::vector<rocksdb::ColumnFamilyHandle*> handles;
@@ -79,6 +91,7 @@ public:
         default_cf = nullptr;
         delete db;
         db = nullptr;
+        block_cache.reset();
     }
 
     void put(const std::string &hash, const std::string &body)
@@ -129,8 +142,26 @@ public:
     }
 
     bool opened() const { return db != nullptr; }
+    size_t cf_count() const { return cfs.size(); }
+    bool get_property(const char* name, std::string& out) const
+    {
+        if (!db) return false;
+        return db->GetProperty(name, &out);
+    }
 
 private:
+    rocksdb::ColumnFamilyOptions make_cf_options() const
+    {
+        rocksdb::ColumnFamilyOptions o;
+        o.write_buffer_size = 16 * 1024 * 1024;
+        o.max_write_buffer_number = 2;
+        o.min_write_buffer_number_to_merge = 1;
+        rocksdb::BlockBasedTableOptions table_opts;
+        table_opts.block_cache = block_cache;
+        o.table_factory.reset(rocksdb::NewBlockBasedTableFactory(table_opts));
+        return o;
+    }
+
     int64_t now_hour() const
     {
         return (int64_t)time(nullptr) / 3600;
@@ -142,7 +173,7 @@ private:
         if (it != cfs.end()) return it->second;
         if (!create) return nullptr;
         rocksdb::ColumnFamilyHandle *h = nullptr;
-        rocksdb::Status s = db->CreateColumnFamily(rocksdb::ColumnFamilyOptions(),
+        rocksdb::Status s = db->CreateColumnFamily(make_cf_options(),
                                                    std::to_string(id), &h);
         if (!s.ok()) throw CommonError("HourCache create cf %lld: %s", (long long)id, s.ToString().c_str());
         cfs[id] = h;
@@ -154,4 +185,5 @@ private:
     rocksdb::DB *db = nullptr;
     rocksdb::ColumnFamilyHandle *default_cf = nullptr;
     std::map<int64_t, rocksdb::ColumnFamilyHandle*> cfs;
+    std::shared_ptr<rocksdb::Cache> block_cache;
 };

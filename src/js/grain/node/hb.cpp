@@ -123,8 +123,9 @@ void Node::Service::ALARM_BLOCK_START_END()
                         if (ev.second.size() > 1)
                         {
                             REF_getter<MsgData::SlashEvidence> se = new MsgData::SlashEvidence;
-                            for (auto &v : ev.second) { se->votes.push_back(v.second); if (se->votes.size() >= 2) break; }
-                            if (se->votes.size() != 2) continue;
+                            for (auto &v : ev.second)
+                                se->votes.push_back(v.second);
+                            if (se->votes.size() < 2) continue;
                             auto eh=se->getHash();
                             if (!sent_evidence.count(eh))
                             {

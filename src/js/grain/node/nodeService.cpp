@@ -789,70 +789,83 @@ void Node::Service::apply_slash_evidence(b_params &b)
             logNode("apply_slash: no SlashEvidence %s in cache", h.str().c_str());
             continue;
         }
-        if (se->votes.size() != 2)
+        if (se->votes.size() < 2)
         {
-            logNode("apply_slash: evidence %s bad votes=%zu", h.str().c_str(),
+            logNode("apply_slash: evidence %s votes=%zu (<2)", h.str().c_str(),
                     (size_t)se->votes.size());
             continue;
         }
-        auto &v0 = se->votes[0];
-        auto &v1 = se->votes[1];
-        if (!v0.valid() || !v1.valid() ||
-            !v0->blockInfo.valid() || !v1->blockInfo.valid() ||
-            !v0->blockInfo->heart_beat.valid() || !v1->blockInfo->heart_beat.valid())
+        // Все голоса evidence — от одной ноды, одной версии ключа и одной эпохи;
+        // нужны минимум два разных blockInfo. Голосов может быть больше двух.
+        bool bad = false;
+        NODE_id node;
+        uint32_t key_id = 0;
+        int64_t ep0 = 0;
+        std::set<THASH_id> block_hashes;
+        for (size_t i = 0; i < se->votes.size(); ++i)
         {
-            logNode("apply_slash: evidence %s bad blockInfo", h.str().c_str());
+            auto &v = se->votes[i];
+            if (!v.valid() || !v->blockInfo.valid() || !v->blockInfo->heart_beat.valid())
+            {
+                logNode("apply_slash: evidence %s bad vote %zu", h.str().c_str(), i);
+                bad = true;
+                break;
+            }
+            if (i == 0)
+            {
+                node = v->node_validator;
+                key_id = v->key_id;
+                ep0 = v->blockInfo->heart_beat->new_epoch;
+            }
+            else if (v->node_validator != node || v->key_id != key_id ||
+                     v->blockInfo->heart_beat->new_epoch != ep0)
+            {
+                logNode("apply_slash: evidence %s mixed node/keyId/epoch", h.str().c_str());
+                bad = true;
+                break;
+            }
+            block_hashes.insert(v->blockInfo->getHash());
+        }
+        if (bad)
+            continue;
+        if (block_hashes.size() < 2)
+        {
+            logNode("apply_slash: evidence %s has only %zu distinct blockInfo",
+                    h.str().c_str(), (size_t)block_hashes.size());
             continue;
         }
-        if (v0->node_validator != v1->node_validator)
-        {
-            logNode("apply_slash: evidence %s different nodes", h.str().c_str());
-            continue;
-        }
-        if (v0->key_id != v1->key_id)
-        {
-            logNode("apply_slash: evidence %s different keyId %u/%u", h.str().c_str(),
-                    (unsigned)v0->key_id, (unsigned)v1->key_id);
-            continue;
-        }
-        const int64_t ep0 = v0->blockInfo->heart_beat->new_epoch;
-        const int64_t ep1 = v1->blockInfo->heart_beat->new_epoch;
-        if (ep0 != ep1)
-        {
-            logNode("apply_slash: evidence %s different epoch %lld/%lld", h.str().c_str(),
-                    (long long)ep0, (long long)ep1);
-            continue;
-        }
-        if (v0->blockInfo->getHash() == v1->blockInfo->getHash())
-        {
-            logNode("apply_slash: evidence %s same blockInfo", h.str().c_str());
-            continue;
-        }
-        auto n = cells::getNodeNoCreate(root.get(), db_state.get(), v0->node_validator,
+        auto n = cells::getNodeNoCreate(root.get(), db_state.get(), node,
                                          NULL, b.hb->block_timestamp);
         if (!n.valid())
         {
-            logNode("apply_slash: node %s not found", v0->node_validator.container.c_str());
-            slash_votes.erase(v0->node_validator);
+            logNode("apply_slash: node %s not found", node.container.c_str());
+            slash_votes.erase(node);
             continue;
         }
-        if (v0->key_id >= n->bls_keys_count())
+        if (key_id >= n->bls_keys_count())
         {
-            logNode("apply_slash: node %s bad keyId %u", v0->node_validator.container.c_str(),
-                    (unsigned)v0->key_id);
+            logNode("apply_slash: node %s bad keyId %u", node.container.c_str(),
+                    (unsigned)key_id);
             continue;
         }
-        if (!v0->verify(n->get_bls_key(v0->key_id)) ||
-            !v1->verify(n->get_bls_key(v1->key_id)))
+        bool sig_ok = true;
+        for (size_t i = 0; i < se->votes.size(); ++i)
         {
-            logNode("apply_slash: evidence %s sig verify failed", h.str().c_str());
-            continue;
+            if (!se->votes[i]->verify(n->get_bls_key(key_id)))
+            {
+                logNode("apply_slash: evidence %s sig verify failed (vote %zu)",
+                        h.str().c_str(), i);
+                sig_ok = false;
+                break;
+            }
         }
+        if (!sig_ok)
+            continue;
         if (n->get_slashed_epoch() != 0)
         {
             logNode("apply_slash: node %s already slashed at epoch %lld",
-                    v0->node_validator.container.c_str(), (long long)n->get_slashed_epoch());
-            slash_votes.erase(v0->node_validator);
+                    node.container.c_str(), (long long)n->get_slashed_epoch());
+            slash_votes.erase(node);
             continue;
         }
         // Стейкеры больше не держат стейк в этой ноде: иначе обратный индекс
@@ -862,7 +875,7 @@ void Node::Service::apply_slash_evidence(b_params &b)
             auto u = cells::getAddressStateNoCreate(root.get(), db_state.get(), z.first,
                                                      NULL, b.hb->block_timestamp);
             if (u.valid())
-                u->staked_in.erase(v0->node_validator);
+                u->staked_in.erase(node);
         }
         const i128 burned = n->burn_all_stake();
         n->setEnabled(false);
@@ -873,13 +886,13 @@ void Node::Service::apply_slash_evidence(b_params &b)
         st->total_supply -= burned;
         st->total_stake -= burned;
         b.emit_block_cmd("slash",
-                EmitObj().s("node", v0->node_validator.container)
-                         .s("key_id", std::to_string((unsigned)v0->key_id))
+                EmitObj().s("node", node.container)
+                         .s("key_id", std::to_string((unsigned)key_id))
                          .s("epoch", std::to_string((long long)ep0))
                          .s("burned", burned.str()).pack());
-        slash_votes.erase(v0->node_validator);
+        slash_votes.erase(node);
         logNode("apply_slash: node=%s keyId=%u epoch=%lld burned=%s",
-                v0->node_validator.container.c_str(), (unsigned)v0->key_id,
+                node.container.c_str(), (unsigned)key_id,
                 (long long)ep0, burned.str().c_str());
     }
 }

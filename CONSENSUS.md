@@ -1,6 +1,6 @@
 # CONSENSUS.md — MTJS consensus
 
-Status: the model below is the target protocol for branch `new_consensus`.
+Status: the model below is the target protocol for branch `main`.
 Sections marked *(in progress)* are specified but not fully implemented yet.
 
 ## 1. Idea
@@ -218,7 +218,7 @@ not a node mode: it does not disable handlers.
 - Eviction: by base change (everything whose `prev_root` is older than the
   current base) plus a TTL for unreferenced objects.
 
-## 13. Double offers / slashing (planned)
+## 13. Double offers / slashing
 
 The protocol does **not** prevent a leader from producing two offers on one
 hb; the tx set is fixed after the hb, so this is unavoidable. It is
@@ -228,7 +228,8 @@ detectable:
 - two different `BlockInfo`s for one base.
 
 Nodes accept only one offer per hb; the second is stored as evidence.
-Slashing itself is not implemented.
+Slashing for double votes is implemented (§19); double-offer and double-hb
+evidence are not collected yet.
 
 ## 14. Storage
 
@@ -300,6 +301,8 @@ bc_node {
 - the owner adds a key with a transaction that carries the PoP of the **new**
   key (same `msg_pop`, new `bls_pk`/`ed_pk`, plus owner signature);
 - every certificate's signer list is a `map<NODE_id, key_version>`;
+- the vote responses (`BlockStartRSP`, `PushOfferRSP`, `ValidateBlockRSP`) carry
+  the signer's keyId; the aggregator records it in the signer list;
 - verification takes the public key of `(node, version)` from the state at the
   certificate's base — not the latest one;
 - the signer (a node) signs with its latest version by default; the version it
@@ -459,7 +462,7 @@ ALARM_SYNC_REQUIRED:
 When the folded root matches `sync_target.new_root`, the node adopts it:
 `prev_block = sync_target`, per-round accumulators are dropped.
 
-## 19. Slashing evidence (planned)
+## 19. Slashing evidence (double vote implemented; no test yet)
 
 A certificate is an aggregate: it proves "a quorum signed W", but individual
 signatures cannot be extracted from it. Slashing therefore cannot be built
@@ -476,10 +479,18 @@ Three provable violations:
 3. **Double hb** — two `hb`s for one `(prev_root, round)` with different
    content, both signed by the same leader.
 
-Evidence is a pair of signed objects. It is kept as side data (never in the
-merkle state) and applied as an operation in a later block: the state
-verifies both signatures, checks that the two objects conflict, and applies
-the penalty. Slashing itself is not implemented yet; the evidence format is.
+Evidence is a set of at least two signed objects. It is kept as side data
+(never in the merkle state) and applied as an operation in a later block: the
+state verifies every signature, checks that all objects are from the same
+node, keyId and epoch and include at least two distinct `blockInfo_hash`, and
+applies the penalty. The double-vote case is implemented: the leader collects
+the conflicting `ValidateBlockRSP` votes of the same node, keyId and epoch
+(there may be more than two), broadcasts a content-addressed `SlashEvidence`,
+and puts its hash into `PushOfferREQ`; in execution the node's stake is
+burned, the node is disabled, `slashed_epoch` is set,
+`total_supply`/`total_stake` are reduced, and a `slash` emit is produced.
+Double-offer and double-hb evidence are not collected yet. The implementation
+has no automated test yet.
 
 ## 20. Trade-offs and open questions
 
@@ -493,8 +504,9 @@ Deliberate compromises, stated openly:
 2. **Weak subjectivity stays in bootstrap only**: a new node trusts one
    `(node_id, bls_pk)` from the config. Certificates are not re-verified
    historically; verification is forward-only.
-3. **Slashing is not implemented** (§19). Equivocation is provable, not yet
-   punished.
+3. **Slashing is implemented for double votes only (no test yet)** (§19).
+   Equivocation is provable and the double-vote penalty is applied; double
+   offer/hb evidence is not collected.
 4. **JS execution determinism** is verified empirically (matching inner
    merkle hashes across nodes), not proven. GC, wall clock, iteration order
    and numeric behaviour all need a written argument.
@@ -519,13 +531,13 @@ Open questions:
 ## 21. Known limitations
 
 - head certificate broadcast is not implemented yet (reception is ready);
-- slashing evidence format is specified (§19) but nothing is collected yet;
+- slashing evidence is collected and applied for double votes (§19), but has
+  no automated test yet; double offer/hb evidence is not collected;
 - `NodeSet` / `stake_root` is specified but not implemented;
 - migrating `l_blocks` to `hb_blocks` is in progress; votes still accumulate
   in the local `(prev_root, round)` bucket;
 - `pending` (executed but uncommitted block) is not persisted separately yet;
 - `hb_blocks` and TxCollections are not evicted yet (no TTL);
 - merkle catch-up (granule serving by id) is not implemented;
-- slashing is not implemented;
 - the tx alarm (max block size, hard deadline, reset on accepted tx) is not
   implemented.

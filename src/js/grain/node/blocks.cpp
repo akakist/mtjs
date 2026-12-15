@@ -301,8 +301,8 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
     if (hour_cache.opened() && prev_block.valid() && prev_block->blockInfo.valid()
         && prev_block->blockInfo->att_data_hash.container.size())
         hour_cache.erase(prev_block->blockInfo->att_data_hash.container);
-    // Диагностика утечки: раз в 10 эпох и только на n0, чтобы не шуметь.
-    if(this_node_name.container=="n1" && prev_block.valid()
+    // Диагностика памяти: раз в 10 эпох на каждой ноде (временно, для поиска утечки).
+    if(prev_block.valid()
        && prev_block->blockInfo.valid()
        && prev_block->blockInfo->heart_beat.valid()
        && prev_block->blockInfo->heart_beat->new_epoch % 10 == 0)
@@ -334,11 +334,44 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
             parse("rocksdb.block-cache-usage", bc_mb);
             parse("rocksdb.estimate-table-readers-mem", rd_mb);
         }
-        logNode("MEMSTAT epoch=%lld rss=%ldMB heap=%ldMB mmap=%ldMB arena=%ldMB memtables=%ldMB blockcache=%ldMB readers=%ldMB pool=%zu data_cache=%zu hb_blocks=%zu l_blocks=%zu block_meta=%zu",
+        long hc_mt_mb=0, hc_bc_mb=0, hc_rd_mb=0, hc_sst_mb=0;
+        size_t hc_cf=0;
+        if (hour_cache.opened())
+        {
+            hc_cf = hour_cache.cf_count();
+            std::string v;
+            auto parse=[&](const char* prop, long &out){
+                v.clear();
+                if(hour_cache.get_property(prop, v)) out=atol(v.c_str())/(1024*1024);
+            };
+            parse("rocksdb.cur-size-all-mem-tables", hc_mt_mb);
+            parse("rocksdb.block-cache-usage", hc_bc_mb);
+            parse("rocksdb.estimate-table-readers-mem", hc_rd_mb);
+            parse("rocksdb.total-sst-files-size", hc_sst_mb);
+        }
+        size_t slash_nodes=slash_votes.size(), slash_vers=0, slash_eps=0, slash_n=0;
+        for (auto &nv : slash_votes)
+        {
+            slash_vers += nv.second.size();
+            for (auto &ver : nv.second)
+            {
+                slash_eps += ver.second.size();
+                for (auto &ep : ver.second) slash_n += ep.second.size();
+            }
+        }
+        size_t filter_n=filter_NodeMsgREQ.size(), filter_seq=0;
+        for (auto &fn : filter_NodeMsgREQ)
+            for (auto &ft : fn.second)
+                filter_seq += ft.second.size();
+        logNode("MEMSTAT epoch=%lld rss=%ldMB heap=%ldMB mmap=%ldMB arena=%ldMB memtables=%ldMB blockcache=%ldMB readers=%ldMB pool=%zu data_cache=%zu hb_blocks=%zu l_blocks=%zu block_meta=%zu evq=%zu hc_cf=%zu hc_mt=%ldMB hc_bc=%ldMB hc_rd=%ldMB hc_sst=%ldMB slash_nodes=%zu slash_kv=%zu slash_ep=%zu slash_n=%zu sent_ev=%zu filter_n=%zu filter_seq=%zu head_certs=%zu dck=%zu dels=%zu dl=%zu lastsync=%zu",
                 (long long)prev_block->blockInfo->heart_beat->new_epoch, rss/1024,
                 heap_mb, mmap_mb, arena_mb, mt_mb, bc_mb, rd_mb,
                 transaction_pool.size(), data_cache.size(), hb_blocks.size(),
-                l_blocks.size(), block_meta.size());
+                l_blocks.size(), block_meta.size(),
+                getPendingCount(), hc_cf, hc_mt_mb, hc_bc_mb, hc_rd_mb, hc_sst_mb,
+                slash_nodes, slash_vers, slash_eps, slash_n, sent_evidence.size(),
+                filter_n, filter_seq, head_certs.size(), data_cache_disk_keys.size(),
+                local_deletes.size(), dl_tasks.size(), last_sync_req_time.size());
     }
     hb_blocks.erase(ba->blockInfo->heart_beat->getHash());
     l_blocks.clear();
