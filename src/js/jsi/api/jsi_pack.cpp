@@ -1,6 +1,8 @@
 #include "jsi_pack.h"
 #include "ioBuffer.h"
 #include "i128.h"
+#include "jsiValueGuard.h"
+#include "contract_constants.h"
 #include <zstd.h>
 #include <lz4.h>
 #include <map>
@@ -43,9 +45,16 @@ static JSIValue i128_to_bigint(JSIContext* ctx, __int128 v) {
     return r;
 }
 
+static void check_depth(int depth) {
+    if (depth >= MAX_PACK_DEPTH)
+        throw std::runtime_error("value nested deeper than " + std::to_string(MAX_PACK_DEPTH) + " levels");
+}
+
 // ---------- JSI -> outBuffer ----------
 // формат: 1 байт тега, int-ы всегда i128 (2 числа zigzag+PN)
-static void pack_impl(JSIContext* ctx, JSIValueConst val, outBuffer& o) {
+// depth — число объемлющих массивов/объектов. На исключении (глубина, тег)
+// уже прочитанные значения освобождаются гардами.
+static void pack_impl(JSIContext* ctx, JSIValueConst val, outBuffer& o, int depth) {
     if (JSI_IsNull(val) || JSI_IsUndefined(val)) { o << (int64_t)JsiTag::Null; return; }
     if (JSI_IsBool(val)) { o << (int64_t)JsiTag::Bool; o << (bool)(JSI_ToBool(ctx, val) != 0); return; }
     int tag = JSI_VALUE_GET_TAG(val);
@@ -71,30 +80,30 @@ static void pack_impl(JSIContext* ctx, JSIValueConst val, outBuffer& o) {
         return;
     }
     if (JSI_IsArray(ctx, val)) {
+        check_depth(depth);
         JSIValue lv = JSI_GetPropertyStr(ctx, val, "length");
         int64_t len = 0; JSI_ToInt64(ctx, &len, lv); JSI_FreeValue(ctx, lv);
         o << (int64_t)JsiTag::Array;
         o << (int64_t)len;
         for (int64_t i = 0; i < len; ++i) {
-            JSIValue item = JSI_GetPropertyUint32(ctx, val, (uint32_t)i);
-            pack_impl(ctx, item, o);
-            JSI_FreeValue(ctx, item);
+            JSIValueGuard item(ctx, JSI_GetPropertyUint32(ctx, val, (uint32_t)i));
+            pack_impl(ctx, item.get(), o, depth + 1);
         }
         return;
     }
     if (JSI_IsObject(val)) {
+        check_depth(depth);
         JSIPropertyEnum* props = nullptr;
         uint32_t count = 0;
         // std::map сортирует по имени — детерминизм (консенсус)
-        std::map<std::string, JSIValue> items;
+        std::map<std::string, JSIValueGuard> items;
         if (JSI_GetOwnPropertyNames(ctx, &props, &count, val,
                 JSI_GPN_STRING_MASK | JSI_GPN_ENUM_ONLY) == 0) {
             for (uint32_t i = 0; i < count; ++i) {
                 const char* k = JSI_AtomToCString(ctx, props[i].atom);
                 std::string key = k ? k : "";
                 if (k) JSI_FreeCString(ctx, k);
-                JSIValue item = JSI_GetProperty(ctx, val, props[i].atom);
-                items[key] = item;
+                items[key] = JSIValueGuard(ctx, JSI_GetProperty(ctx, val, props[i].atom));
                 JSI_FreeAtom(ctx, props[i].atom);
             }
             jsi_free(ctx, props);
@@ -103,8 +112,7 @@ static void pack_impl(JSIContext* ctx, JSIValueConst val, outBuffer& o) {
         o << (int64_t)items.size();
         for (auto& kv : items) {
             o << kv.first;
-            pack_impl(ctx, kv.second, o);
-            JSI_FreeValue(ctx, kv.second);
+            pack_impl(ctx, kv.second.get(), o, depth + 1);
         }
         return;
     }
@@ -112,7 +120,11 @@ static void pack_impl(JSIContext* ctx, JSIValueConst val, outBuffer& o) {
 }
 
 // ---------- inBuffer -> JSI ----------
-static JSIValue unpack_impl(JSIContext* ctx, inBuffer& in) {
+// Свойства ОПРЕДЕЛЯЮТСЯ (Define), а не присваиваются (Set): присваивание
+// ищет сеттер по цепочке прототипов, и сеттер, который контракт повесил на
+// Object.prototype, исполнялся бы при разборе (в т.ч. вне его газа/тиков).
+// Ключ "__proto__" при Define — обычное своё свойство, а не смена прототипа.
+static JSIValue unpack_impl(JSIContext* ctx, inBuffer& in, int depth) {
     int64_t tag = 0;
     in >> tag;
     switch (tag) {
@@ -121,26 +133,30 @@ static JSIValue unpack_impl(JSIContext* ctx, inBuffer& in) {
         case (int64_t)JsiTag::Int: { __int128 v = in.get_i128(); return i128_to_bigint(ctx, v); }
         case (int64_t)JsiTag::Str: { std::string s; in >> s; return JSI_NewStringLen(ctx, s.data(), s.size()); }
         case (int64_t)JsiTag::Array: {
+            check_depth(depth);
             int64_t n = 0; in >> n;
-            JSIValue arr = JSI_NewArray(ctx);
+            JSIValueGuard arr(ctx, JSI_NewArray(ctx));
             for (int64_t i = 0; i < n; ++i) {
-                JSIValue v = unpack_impl(ctx, in);
-                JSI_SetPropertyUint32(ctx, arr, (uint32_t)i, v);
+                JSIValue v = unpack_impl(ctx, in, depth + 1);
+                JSI_DefinePropertyValueUint32(ctx, arr.get(), (uint32_t)i, v, JSI_PROP_C_W_E);
             }
-            return arr;
+            return arr.release();
         }
         case (int64_t)JsiTag::Object: {
+            check_depth(depth);
             int64_t n = 0; in >> n;
-            JSIValue obj = JSI_NewObject(ctx);
+            JSIValueGuard obj(ctx, JSI_NewObject(ctx));
             for (int64_t i = 0; i < n; ++i) {
                 std::string k; in >> k;
-                JSIValue v = unpack_impl(ctx, in);
-                JSI_SetPropertyStr(ctx, obj, k.c_str(), v);
+                JSIValue v = unpack_impl(ctx, in, depth + 1);
+                JSI_DefinePropertyValueStr(ctx, obj.get(), k.c_str(), v, JSI_PROP_C_W_E);
             }
-            return obj;
+            return obj.release();
         }
     }
-    return JSI_ThrowTypeError(ctx, "unpack_jsi: bad tag");
+    // исключение, а не JSI_EXCEPTION: иначе вложенный плохой тег ложится
+    // значением внутрь массива/объекта, а разбор продолжается
+    throw std::runtime_error("unpack_jsi: bad tag " + std::to_string(tag));
 }
 
 // ---------- zstd ----------
@@ -192,12 +208,12 @@ static std::string lz4_decompress_payload(const std::string& payload) {
 // ---------- public ----------
 std::string pack_jsi(JSIContext* ctx, JSIValueConst val) {
     outBuffer o;
-    pack_impl(ctx, val, o);
+    pack_impl(ctx, val, o, 0);
     return o.asString()->container;
 }
 JSIValue unpack_jsi(JSIContext* ctx, const std::string& bytes) {
     inBuffer in(bytes);
-    return unpack_impl(ctx, in);
+    return unpack_impl(ctx, in, 0);
 }
 
 int parse_compression(JSIContext* ctx, JSIValueConst v) {
@@ -222,7 +238,9 @@ void pack_bigint(JSIContext* ctx, JSIValueConst val, outBuffer& o) {
 }
 
 std::string granule_pack(JSIContext* ctx, JSIValueConst val, int compression) {
-    std::string packed = pack_jsi(ctx, val);
+    return granule_from_packed(pack_jsi(ctx, val), compression);
+}
+std::string granule_from_packed(const std::string& packed, int compression) {
     std::string out;
     if (compression == FMT_ZSTD)      { out.push_back((char)FMT_ZSTD); out += zstd_compress(packed); }
     else if (compression == FMT_LZ4)  { out.push_back((char)FMT_LZ4);  out += lz4_compress_payload(packed); }

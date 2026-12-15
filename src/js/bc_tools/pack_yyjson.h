@@ -16,7 +16,9 @@ inline void put_str(outBuffer& o, const std::string& s) { o << (int64_t)3; o << 
 inline void put_int(outBuffer& o, __int128 v)            { o << (int64_t)2; o.put_i128(v); }
 inline void put_bool(outBuffer& o, bool b)              { o << (int64_t)1; o << b; }
 
-inline void pack_val(outBuffer& o, yyjson_val* v)
+// depth — число объемлющих массивов/объектов, не больше max_depth: params
+// tx приходят от пользователя, а рекурсия идёт по нативному стеку.
+inline void pack_val(outBuffer& o, yyjson_val* v, int depth, int max_depth)
 {
     if (!v || yyjson_is_null(v)) { o << (int64_t)0; return; }
     if (yyjson_is_bool(v)) { put_bool(o, yyjson_get_bool(v)); return; }
@@ -28,11 +30,13 @@ inline void pack_val(outBuffer& o, yyjson_val* v)
         if (d == (double)(int64_t)d) { put_int(o, (__int128)(int64_t)d); return; }
         throw std::runtime_error("pack_yyjson: non-integer number is not supported");
     }
+    if ((yyjson_is_arr(v) || yyjson_is_obj(v)) && depth >= max_depth)
+        throw std::runtime_error("pack_yyjson: nested deeper than " + std::to_string(max_depth) + " levels");
     if (yyjson_is_arr(v)) {
         o << (int64_t)4; o << (int64_t)yyjson_arr_size(v);
         yyjson_arr_iter it = yyjson_arr_iter_with(v);
         yyjson_val* e;
-        while ((e = yyjson_arr_iter_next(&it))) pack_val(o, e);
+        while ((e = yyjson_arr_iter_next(&it))) pack_val(o, e, depth + 1, max_depth);
         return;
     }
     if (yyjson_is_obj(v)) {
@@ -47,16 +51,16 @@ inline void pack_val(outBuffer& o, yyjson_val* v)
                   [](const std::pair<std::string, yyjson_val*>& a,
                      const std::pair<std::string, yyjson_val*>& b) { return a.first < b.first; });
         o << (int64_t)5; o << (int64_t)kv.size();
-        for (auto& e : kv) { o << e.first; pack_val(o, e.second); }
+        for (auto& e : kv) { o << e.first; pack_val(o, e.second, depth + 1, max_depth); }
         return;
     }
     o << (int64_t)0;
 }
 
-inline std::string pack_yyjson(yyjson_val* v)
+inline std::string pack_yyjson(yyjson_val* v, int max_depth)
 {
     outBuffer o;
-    pack_val(o, v);
+    pack_val(o, v, 0, max_depth);
     return o.asString()->container;
 }
 

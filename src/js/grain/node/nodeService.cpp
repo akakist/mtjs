@@ -1659,7 +1659,7 @@ std::optional<std::string> Node::Service::execute_tx_commands(b_params &b, t_par
 
                 // params yyjson -> бинарь (тот же формат, что granule_pack)
                 std::string params_packed;
-                try { params_packed = pak::pack_yyjson(params); }
+                try { params_packed = pak::pack_yyjson(params, MAX_PACK_DEPTH); }
                 catch (const std::exception& e) { return std::string("params pack error: ") + e.what(); }
 
                 CallStack call_stack;
@@ -1676,12 +1676,13 @@ std::optional<std::string> Node::Service::execute_tx_commands(b_params &b, t_par
 
                 NodeMsgSource src(&t);
                 CONTRACT_id caller;
-                JSIValue result = cc->call_method(root.get(), method_str, params_packed, &src, 
+                // результат метода верхнего уровня не нужен (nullptr)
+                bool ok = cc->call_method(root.get(), method_str, params_packed, nullptr, &src,
                                                            &call_stack, contractHost.get(), t.roll, caller, & b.fees, deleted_granules,b.hb->block_timestamp);
 
                 JSI_SetContextOpaque(cc->ctx, prev_ctx);
 
-                if (JSI_IsException(result)) {
+                if (!ok) {
                     std::string emsg;
                     JSIValue exc = JSI_GetException(cc->ctx);
                     if (!JSI_IsUndefined(exc)) {
@@ -1689,15 +1690,12 @@ std::optional<std::string> Node::Service::execute_tx_commands(b_params &b, t_par
                         if (s) { emsg = s; JSI_FreeCString(cc->ctx, s); }
                         JSI_FreeValue(cc->ctx, exc);
                     }
-                    JSI_FreeValue(cc->ctx, result);
                     return "contract call failed: " + contract_str + "." + method_str + (emsg.empty() ? "" : ": " + emsg);
                 }
                 for (auto& ev : ext_ctx.emits)
                 {
                     DBG(logNode("  emit: %s = %s", ev.name.c_str(), ev.value.c_str()));
                 }
-
-                JSI_FreeValue(cc->ctx, result);
 
                 // эмиты текущей команды → b.emit_command(tx_id, seqId=index, name, value_json)
                 for (auto& ev : ext_ctx.emits) {

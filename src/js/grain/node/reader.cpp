@@ -325,26 +325,24 @@ bool Node::Service::ClientMsg(const bcEvent::ClientMsg *e)
                 rsp->result_json = "view not found: " + pp->view;
             } else {
                 rsp->setOk();
-                JSIValue params = JSI_NULL;
-                bool params_ok = true;
-                try {
-                    params = pp->params_json.empty()
-                           ? JSI_NewObject(cc->ctx)
-                           : unpack_jsi(cc->ctx, pp->params_json);
-                } catch (const std::exception& e) {
-                    params_ok = false;
-                    rsp->error = true;
-                    rsp->result_json = std::string("params: ") + e.what();
+                // params и результат — байтами: разбор и упаковка идут внутри
+                // call_query, под тиками запроса (здесь лимита нет)
+                std::string params_packed = pp->params_json;
+                if (params_packed.empty()) {                 // нет params -> {}
+                    JSIValue o = JSI_NewObject(cc->ctx);
+                    params_packed = pack_jsi(cc->ctx, o);
+                    JSI_FreeValue(cc->ctx, o);
                 }
-                if (params_ok) {
+                {
                     CallStack cs;
                     CONTRACT_id caller;           // внешний вызов → пустой caller
                     TIME_mks now = iUtils->getNow();  // wall-clock, сэмпл один раз
                     TIME_mks chain_ts = prev_block.valid()
                         ? prev_block->blockInfo->heart_beat->block_timestamp : TIME_mks{};
-                    JSIValue r = cc->call_query(root.get(), pp->view, params, &cs, contractHost.get(),
+                    std::string result_packed;
+                    bool ok = cc->call_query(root.get(), pp->view, params_packed, &result_packed, &cs, contractHost.get(),
                         now, chain_ts);
-                    if (JSI_IsException(r)) {
+                    if (!ok) {
                         std::string emsg;
                         JSIValue exc = JSI_GetException(cc->ctx);
                         if (!JSI_IsUndefined(exc)) {
@@ -352,15 +350,12 @@ bool Node::Service::ClientMsg(const bcEvent::ClientMsg *e)
                             if (s) { emsg = s; JSI_FreeCString(cc->ctx, s); }
                             JSI_FreeValue(cc->ctx, exc);
                         }
-                        JSI_FreeValue(cc->ctx, r);
                         rsp->error = true;
                         rsp->result_json = emsg.empty() ? "view exception" : emsg;
                     } else {
-                        rsp->result_json = granule_pack(cc->ctx, r, 0);
-                        JSI_FreeValue(cc->ctx, r);
+                        rsp->result_json = granule_from_packed(result_packed, 0);
                     }
                 }
-                JSI_FreeValue(cc->ctx, params);
             }
             passEvent(new bcEvent::ClientMsgReply(hash, rsp->getBuffer(), poppedFrontRoute(e->route)));
             break;
