@@ -1,3 +1,8 @@
+> **Status:** the target protocol has moved to [`CONSENSUS-V2.md`](CONSENSUS-V2.md):
+> leader-signed offer, one block vote (`ValidateBlockRSP`), abort by a complete
+> no-quorum proof, no `BlockStartCERT` / `PushOfferCERT`. The text below is the
+> previous spec and is kept for migration reference.
+>
 # CONSENSUS.md — MTJS consensus
 
 Status: the model below is the target protocol for branch `main`.

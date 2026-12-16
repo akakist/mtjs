@@ -1,0 +1,247 @@
+# CONSENSUS-V2 — leader-signed offer, one block vote, abort by no-quorum
+
+Status: v2 active path implemented: one-round tx collection, leader Ed25519
+signed offer, broadcast ValidateBlockRSP/ValidateBlockCERT, abort
+target/evidence/offer/vote/cert, l_blocks keyed by prev_root, and durable
+own-vote fences in an infinite cache CF. The old BlockStart/PushOffer cert
+handlers remain as dead transitional code and are not used by the active
+flow. Remaining items are in section 5. This document supersedes the old
+`BlockStartCERT` / `PushOfferCERT` flow described in `CONSENSUS.md`; the old
+spec is kept for reference, not as the target flow.
+
+## 1. Model
+
+- A **slot/round** is a leader's turn to propose a block.
+- A **base** is the state root the block is built on (`prev_root`).
+- A **height/epoch** is the block number (`new_epoch`).
+- A leader is **only a proposer**. It collects tx, signs one offer, and stops
+  being special once the offer is published.
+- There is **one block vote type**: `ValidateBlockRSP`. Its quorum is
+  `ValidateBlockCERT`; that is finality.
+- A split is resolved only by a complete no-quorum proof plus
+  `AbortTargetCERT`. A plain leader equivocation is evidence of leader fault,
+  not by itself a safe reason to commit an empty block.
+
+The protocol is one-round:
+
+```text
+leader: tx request / tx answers (transport auth; no BLS, no cert)
+leader: at half-slot finalizes tx collection
+leader: PushOfferREQ (signed by leader with Ed25519)
+nodes:  execute/validate -> broadcast ValidateBlockRSP
+>2/3:   ValidateBlockCERT -> commit
+```
+
+`BlockStartREQ`, `BlockStartRSP`, `BlockStartCERT`, `PushOfferRSP` and
+`PushOfferCERT` are not part of the target flow. The set of nodes that
+answered the tx request is a liveness hint; it is not a quorum certificate and
+must not be used as safety evidence.
+
+## 2. Objects
+
+### HeartBeatREQ (slot descriptor)
+`prev_root_hash_1`, `new_epoch`, `block_timestamp`, `round`, `leader`,
+`head_block_cert`.
+
+It is carried inside the offer and inside `BlockInfo`. It is no longer a
+consensus vote: there is no `BlockStartREQ/RSP/CERT` over it. The `leader`
+field is currently kept as provenance; the offer signature is the authority.
+It can be moved/removed later once the handlers no longer depend on it.
+
+### PushOfferREQ
+```text
+hb                  HeartBeatREQ (base, epoch, round, leader, head cert)
+txs_hash            hash of TxCollection
+slash_evidence      vector<THASH_id> (optional)
+leader              NODE_id of the signing proposer (authority for the offer)
+leader_ed_key_id    version of the leader's Ed25519 key
+leader_sig          Ed25519 signature over sign_hash
+```
+
+`blockStartCERT_hash` remains only as a transitional/deprecated field and
+must be empty in v2.
+
+`offer_hash = H(packContent excluding leader_sig)`.
+`sign_hash  = H("PushOfferREQ/v1" || offer_hash)`.
+`leader_sig` is an Ed25519 signature by the leader's key version
+`leader_ed_key_id` over `sign_hash`.
+
+The offer carries only references (`hb`, `txs_hash`); tx bodies stay in
+`TxCollection`. The offer is broadcast to all nodes. There is no offer vote
+and no `PushOfferCERT`.
+
+### TxCollection
+Same as before: transaction bodies, content-addressed by hash. It is not
+signed by the leader and is fetched/received separately.
+
+### BlockInfo
+`new_root`, `att_data_hash`, `offer_hash`, `prev_root`, `heart_beat`,
+`offer_cert_hash`.
+
+For v2 `offer_cert_hash` is empty/deprecated; it must not be used for
+rewards or acceptance. `heart_beat` is copied from the offer. BlockInfo is
+the object signed by `ValidateBlockRSP`.
+
+### ValidateBlockRSP / ValidateBlockCERT
+Unchanged: validators sign `blockInfo->getHash()`; the certificate is the
+aggregate >2/3 of stake. Validators broadcast their votes. A valid block
+certificate commits the block immediately and advances the height.
+
+### AbortTarget
+Canonical empty target for a height:
+
+```text
+prev_root
+new_epoch
+new_root             result of the deterministic empty transition
+head_block_cert      previous certificate hash
+```
+
+It has **no leader, no round, no HB, no offer, no offer cert, no evidence**
+and no abort certificate in its hash. Its hash is the abort target hash.
+Any two nodes at the same base/epoch must construct the same target.
+
+### AbortEvidence
+```text
+prev_root
+new_epoch
+block_votes          vector<ValidateBlockRSP> (complete or partial set seen)
+```
+
+The verifier computes the proof from these votes and its own validator set at
+`prev_root`. No trusted `U` summary is carried; a missing/delayed vote is
+always counted as uncast, never as absent.
+
+Definitions:
+
+- `S(h)` = stake of distinct validators that signed a block vote for
+  `blockInfo_hash h`;
+- `U` = stake of validators that have no block vote for this base/epoch in
+  the evidence;
+- `Q` = the same finality threshold as for a block certificate (>67% of
+  full stake).
+
+An abort is allowed only if, for every candidate `h`:
+
+```text
+S(h) + U < Q
+```
+
+and there is no `ValidateBlockCERT` for this base/epoch. For an offer-split
+abort the evidence must contain at least two distinct `blockInfo`/offer
+hashes. A delayed Byzantine vote is in `U`; if it could make `S(h) >= Q`, the
+evidence is invalid.
+
+### AbortOffer
+```text
+target              AbortTarget
+evidence            AbortEvidence
+```
+
+No leader and no proposer signature. Any node may broadcast it. Several
+`AbortOffer`s may coexist; they are variants of the same target if the target
+hash is canonical.
+
+### AbortTargetRSP
+```text
+target_hash
+sig                 BLS signature
+node_validator
+key_id
+```
+
+Signs `H("AbortTargetRSP/v1" || target_hash)`. It is the only abort vote; it
+is broadcast. A node may sign at most one distinct target per height. Signing
+the same target through several abort offers is allowed (the signature may be
+reused). A node may sign after verifying the evidence and target; if it
+already signed `ValidateBlockRSP`, it may still sign only when the evidence
+proves `S(h)+U<Q` (so no block certificate can exist). Once it signs an abort
+target, it must not sign a new block vote for that height.
+
+### AbortTargetCERT
+```text
+target              AbortTarget (contains target hash)
+evidence            AbortEvidence
+agg_sig             BLS aggregate of AbortTargetRSP
+nodes               map<NODE_id, key_id>
+```
+
+More than 2/3 of the validators must have signed the target. This is final:
+no second block-vote round over the empty block, and no leader. It is
+self-contained: target, evidence and the aggregate are carried together.
+Multiple certificates for the same canonical target are equivalent; any one
+is accepted. Different targets at one height are a fork.
+
+## 3. Priorities and safety invariants
+
+1. **No double block vote.** One `ValidateBlockRSP` per `(node, key_id,
+   epoch)`; a different blockInfo at the same epoch is block equivocation.
+   The fact of signing is kept in an infinite cache, never only in memory.
+2. **A valid `ValidateBlockCERT` wins.** Commit the block and advance the
+   height. Abort offers/certificates for that old height are stale and are
+   rejected. A later block certificate for that old height is a safety
+   violation, not a normal transition.
+3. **No abort without a complete no-quorum proof.** `S(h)+U<Q` for every
+   candidate; U includes delayed/offline voters and is computed from the
+   local validator set at `prev_root`. A block certificate or candidate
+   `>Q` invalidates the abort evidence.
+4. **One canonical abort target.** Target does not include evidence,
+   certificate, votes, leader, round, or wall-clock. Different targets are
+   invalid/fork.
+5. **One abort target signature per height.** Multiple abort offers/certs
+   okay if same target. Signing two targets is abort equivocation.
+6. **Attachments.** Validators currently broadcast attachment data. A node
+   applies diffs after seeing a `ValidateBlockRSP` quorum and having the
+   attachment; this is still a pending/preserve-rollback step until final
+   `ValidateBlockCERT`. Later only the leader may broadcast attachments, with
+   fetch by hash on demand.
+7. **No `hb_lock`/`l_blocks` consensus gate.** `l_blocks` is keyed by
+   `prev_root`, not `(prev_root, round)`. If a local `hb_lock` remains for
+   the leader's tx/offer start, it is a local timer/liveness guard only: it
+   must not block offer receive, execution, `ValidateBlockRSP`, attachments,
+   or abort. It is released by commit or alarm; no hard-voted boolean.
+8. **No BlockStart/Offer certificates.** The set of tx responders is not a
+   quorum. There is no `BlockStartCERT`, no `PushOfferRSP`, no
+   `PushOfferCERT`, and no `offer_cert` in rewards.
+
+## 4. Leader role across slots
+
+- The round leader collects tx and signs the offer. Once the offer is
+  published, its role is coordination only.
+- A new leader must not create a new offer while an uncommitted offer for
+  the same base already has block votes; it continues/rebroadcasts that
+  offer. The candidate with the highest block-vote support is chosen
+  deterministically.
+- If no block vote exists for the base, the new leader may offer a new block
+  subject to the active-offer/target rules (and to a complete no-quorum
+  abort not having been certified).
+- A leader equivocation evidence is two leader-signed offers at the same
+  base/epoch/round with different `offer_hash`. It is leader fault evidence;
+  it does not replace no-quorum proof for abort. Leader slashing evidence is
+  still an open item.
+
+## 5. Open / follow-up items
+
+- Slashing evidence for block equivocation and leader equivocation; current
+  `SlashEvidence` only covers `ValidateBlockRSP`.
+- Moving/removing `leader` from `HeartBeatREQ` (the offer now has its own
+  `leader` field).
+- Removing `BlockStartREQ/RSP/CERT`, `PushOfferRSP/CERT` and the old
+  `blockStartCERT_hash` field and handlers.
+- Attachments from leader only.
+- New leader continuation: current code blocks creation of a new offer when
+  block votes/offers are already local, but fetching and rebroadcasting a
+  known active offer when the new leader does not have it is still open.
+- Duplicate/cross-key vote records and the full durable evidence journal;
+  the infinite CF currently stores the own block vote (BlockInfo) and own
+  abort target, not every incoming vote.
+- A manual state DB reset must also clear the separate cache DB, otherwise
+  infinite own-vote records for epoch 0 remain and fence the fresh chain.
+  The test restart script now removes `db*_cache` together with state.
+- Runtime tests: full split all-signed abort, delayed Byzantine vote,
+  block-cert priority, stale abort, multiple abort targets, restart vote
+  cache, sync of an abort target.
+- Observed regression issue: `chk-resurrect.js` can reach a block whose
+  `apply_diffs` root differs on non-committee nodes and then stall; this
+  appears to be the pre-existing contract/diff state issue, not a consensus
+  certificate failure.

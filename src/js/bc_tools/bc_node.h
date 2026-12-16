@@ -82,6 +82,7 @@ public:
         return std::nullopt;
     }
     std::string get_ed_key(uint32_t v) const { return ed_keys.at(v); }
+    size_t ed_keys_count() const { return ed_keys.size(); }
     void add_keys(const blst_cpp::PublicKey& b, const std::string& e)
     {
         bls_keys.push_back(b); ed_keys.push_back(e);

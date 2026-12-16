@@ -40,6 +40,7 @@
 #include "md/md_PushOffer.h"
 #include "md/md_TxCollection.h"
 #include "md/md_BlockStart.h"
+#include "md/md_Abort.h"
 
 
 
@@ -89,4 +90,9 @@ MsgFactory::MsgFactory()
     registerMsg(msgid::TxCollection, MsgData::TxCollection::construct);
     registerMsg(msgid::PushOfferRSP, MsgData::PushOfferRSP::construct);
     registerMsg(msgid::PushOfferCERT, MsgData::PushOfferCERT::construct);
+    registerMsg(msgid::AbortTarget, MsgData::AbortTarget::construct);
+    registerMsg(msgid::AbortEvidence, MsgData::AbortEvidence::construct);
+    registerMsg(msgid::AbortOffer, MsgData::AbortOffer::construct);
+    registerMsg(msgid::AbortTargetRSP, MsgData::AbortTargetRSP::construct);
+    registerMsg(msgid::AbortTargetCERT, MsgData::AbortTargetCERT::construct);
 }

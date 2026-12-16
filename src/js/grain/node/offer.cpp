@@ -10,7 +10,7 @@ bool Node::Service::PushOfferCERT(const MsgData::PushOfferCERT* r, const NODE_id
     data_cache_add(r->getHash(), r);
     if(epoch_current() < catchup_skip_until()) return true;   // отладка догона
     auto mf=getMetaFull();
-    auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
+    auto &bt=l_blocks[prev_root_hash_Z()];
     if(!verify_pushOfferCERT(r,mf.get()))
     {
         logNode("if(!verify_pushOfferCERT(r,mf.get()))");
@@ -154,7 +154,7 @@ bool Node::Service::verify_pushOfferCERT(const REF_getter<MsgData::PushOfferCERT
 void Node::Service::ALARM_OFFER_END()
 {
         auto mf=getMetaFull();
-        auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
+        auto &bt=l_blocks[prev_root_hash_Z()];
         if(bt.pushOfferCERT_sent)
             return;
         i128 stake=i128(0);
@@ -187,6 +187,14 @@ bool Node::Service::TxCollectionREQ(const MsgData::TxCollection *r, const NODE_i
     // по хешу содержимого гарантирует, что подменить его нельзя.
     auto h=r->getHash();
     data_cache_add(h,r);
+    auto mf=getMetaFull();
+    auto &bt=l_blocks[prev_root_hash_Z()];
+    if(bt.pushOfferREQ.valid() && bt.pushOfferREQ->txs_hash==h
+       && mf->isMemberCommitte(this_node_name))
+    {
+        process_offer(bt.pushOfferREQ, bt.pushOfferREQ->hb);
+    }
+    process_pending_offers();
     return true;
 }
 
@@ -195,89 +203,58 @@ bool Node::Service::PushOfferREQ(const MsgData::PushOfferREQ *r, const NODE_id &
     MUTEX_INSPECTOR;
     auto h=r->getHash();
     data_cache_add(h,r);
-    
-    auto certv=data_cache_get(r->blockStartCERT_hash);
-    auto *cert=dynamic_cast<MsgData::BlockStartCERT*>(certv.get());
-    if(!cert)
+    if(!verify_leader_signed_offer(r))
     {
-        logNode("PushOfferREQ: no BlockStartCERT %s in cache -> skip", r->blockStartCERT_hash.str().c_str());
+        logNode("PushOfferREQ: bad leader signature hb=%s",
+                r->hb.valid() ? r->hb->getHash().str().c_str() : "(null)");
         return true;
     }
-    
-    if(!verify_blockStartCERT(cert))
+    if(!r->hb.valid())
     {
-        logNode("if(!verify(r->blockStartCERT))");
-        return false;
-
-    }
-    
-    auto h1=data_cache_get(cert->hb_hash);
-    if(!h1.valid())
-    {
-        // Данных, на которые ссылается оффер, у нас нет -> валидировать
-        // нечего, не подписываем и не падаем.
-        logNode("PushOfferREQ: no hb %s in cache -> skip (cannot validate)",
-                cert->hb_hash.str().c_str());
+        logNode("PushOfferREQ: no hb in signed offer");
         return true;
     }
-    
-    auto *hb=dynamic_cast<MsgData::HeartBeatREQ*> (h1.get());
-    if(!hb)
+    data_cache_add(r->hb->getHash(), r->hb.get());
+    if(r->hb->prev_root_hash_1 != prev_root_hash_Z()
+       || r->hb->new_epoch != epoch_current())
     {
-        logNode("PushOfferREQ: cached %s is not HeartBeatREQ -> skip",
-                cert->hb_hash.str().c_str());
-        return true;
-    }
-    
-    
-    auto mf=getMetaFull();
-    auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
-
-    // Отвечаем, только если у нас есть тела (TxCollection по ссылке).
-    if(r->txs_hash.container.size() && !data_cache_get(r->txs_hash).valid())
-    {
-        if(mf->isMemberCommitte(this_node_name))
-            logErr2("!!!!!!! COMMITTEE %s HAS NO TxCollection %s for offer %s (round=%d) -> RSP skipped",
-                    this_node_name.container.c_str(), r->txs_hash.str().c_str(),
-                    r->getHash().str().c_str(), mf->round);
-        return true;
-    }
-    
-    auto &hbs=hb_blocks[hb->getHash()];
-    if(!hbs.replied_offer)
-    {
-        // Подписываем ответ на оффер только на своей базе.
-        REF_getter<MsgData::HeartBeatREQ> hbr(hb);
-        if(!can_validate(hbr))
+        if(r->hb->new_epoch >= epoch_current())
         {
-            logNode("PushOfferRSP: cannot validate base -> skip reply");
-            return true;
-        }
-        auto kid=my_bls_key_id();
-        if(kid)
-        {
-            REF_getter<MsgData::PushOfferRSP> z=new MsgData::PushOfferRSP;
-            z->offer_hash=h;
-            z->key_id=*kid;
-            z->sig.sign(my_sk_bls,h.container);
-            pass_NodeMsgRSP(z.get(),poppedFrontRoute(route));
-            hbs.replied_offer=true;
-            bt.pushOfferREQ=r;
+            pending_offers[r->getHash()]=REF_getter<MsgData::PushOfferREQ>(r);
+            logNode("PushOfferREQ: future/base-mismatch hb epoch=%lld base=%s -> pending",
+                    (long long)r->hb->new_epoch, r->hb->prev_root_hash_1.str().c_str());
         }
         else
         {
-            logNode("PushOfferREQ: my bls key not found in node state -> skip RSP");
+            logNode("PushOfferREQ: stale hb epoch=%lld base=%s -> drop",
+                    (long long)r->hb->new_epoch, r->hb->prev_root_hash_1.str().c_str());
         }
+        return true;
     }
-    
-    data_cache_add(r->getHash(),r);
+
+    auto mf=getMetaFull();
+    auto &bt=l_blocks[prev_root_hash_Z()];
+    bt.pushOfferREQ=r;
+    bt.hb_0=r->hb;
+
+    // No offer certificate and no PushOfferRSP in v2: the signed offer itself
+    // triggers execution on committee members.  Followers that lack the tx
+    // collection wait for TxCollectionREQ (which calls process_offer too).
+    if(mf->isMemberCommitte(this_node_name))
+    {
+        if(r->txs_hash.container.empty() || data_cache_get(r->txs_hash).valid())
+            process_offer(r, r->hb);
+        else
+            logNode("PushOfferREQ: tx collection %s not cached yet -> wait",
+                    r->txs_hash.str().c_str());
+    }
     return true;
 }
 
 bool Node::Service::PushOfferRSP(const MsgData::PushOfferRSP* r, const NODE_id & src_node, const route_t& route)
 {
     auto mf=getMetaFull();
-    auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
+    auto &bt=l_blocks[prev_root_hash_Z()];
     if(!bt.pushOfferCERT.valid())
         { logNode("process_offer: no pushOfferCERT -> skip"); return true; }
     
@@ -311,6 +288,24 @@ bool Node::Service::PushOfferRSP(const MsgData::PushOfferRSP* r, const NODE_id &
 void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offer,const REF_getter<MsgData::HeartBeatREQ> & hb)
 {
     MUTEX_INSPECTOR;
+    if(!verify_leader_signed_offer(offer.get()))
+    {
+        logNode("process_offer: bad leader signature");
+        return;
+    }
+    if(!hb.valid() || !offer->hb.valid()
+       || hb->getHash() != offer->hb->getHash())
+    {
+        logNode("process_offer: hb mismatch");
+        return;
+    }
+    if(hb->prev_root_hash_1 != prev_root_hash_Z()
+       || hb->new_epoch != epoch_current())
+    {
+        logNode("process_offer: stale/future hb epoch=%lld base=%s -> skip",
+                (long long)hb->new_epoch, hb->prev_root_hash_1.str().c_str());
+        return;
+    }
     // logNode("process_offer");
     // Тела берём из коллекции по ссылке. Нет коллекции -> исполнять нечего.
     REF_getter<MsgData::TxCollection> col;
@@ -352,6 +347,13 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
     b_params b;
     b.meta=getMetaFull();
     b.pushOfferREQ=offer;
+
+    auto &btc=l_blocks[prev_root_hash_Z()];
+    if(btc.processed)
+    {
+        logNode("process_offer: already executed this round -> skip");
+        return;
+    }
     
     bool err = false;
 
@@ -410,20 +412,11 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
             }
             // меркл-узлы проверки остались в chk/chk2 и уже выброшены
         }
-        // Серт оффера — источник наград и часть BlockInfo. Без него не исполняем:
-        // иначе награды станут зависеть от локального состояния.
-        {
-            auto &btc=l_blocks[{prev_root_hash_Z(), b.meta->round}];
-            b.offer_cert=btc.pushOfferCERT;
-            if(!b.offer_cert.valid())
-            {
-                logNode("process_offer: no offer_cert -> skip execution");
-                db_to_save_Z.cells.clear();
-                return;
-            }
-            DBG(logNode("process_offer: offer_cert %s nodes=%zu",
-                    b.offer_cert->getHash().str().c_str(), (size_t)b.offer_cert->nodes.size()));
-        }
+        // No offer certificate in v2: rewards fall back to the committee in
+        // calc_fee_rewards_nodes; BlockInfo.offer_cert_hash stays empty.
+        db_to_save_Z.clear();
+        local_deletes.clear();
+        btc.processed=true;
         // keyId голоса — по базовому состоянию до исполнения блока.
         auto base_key_id = my_bls_key_id();
         auto new_root_hash = execute_block(b, b.hb,col.get());
@@ -471,7 +464,7 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
         }
 
         DBG(logNode("in blockinfo atthash %s",b.att_data->getHash().str().c_str());)
-        REF_getter<MsgData::BlockInfo> blockInfo = new MsgData::BlockInfo(new_root_hash,b.att_data->getHash(), offer->getHash(),prev_root_hash_Z(),b.hb,b.offer_cert->getHash());
+        REF_getter<MsgData::BlockInfo> blockInfo = new MsgData::BlockInfo(new_root_hash,b.att_data->getHash(), offer->getHash(),prev_root_hash_Z(),b.hb,THASH_id());
         DBG(logNode("process_offer: blockInfo %s",blockInfo->dump().c_str()));
         DBG(logNode("process_offer: blockInfo %s",blockInfo->getHash().str().c_str()));
 
@@ -489,10 +482,18 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
         }
         else
         {
-            rsp->key_id=*base_key_id;
-            rsp->sign(my_sk_bls);
-
-            broadcast_MsgEvent_via_broadcaster(rsp.get(),b.meta->tree_all_nodes);
+            const int64_t ep=b.hb->new_epoch;
+            if(block_vote_begin(ep, blockInfo))
+            {
+                rsp->key_id=*base_key_id;
+                rsp->sign(my_sk_bls);
+                broadcast_MsgEvent_via_broadcaster(rsp.get(),b.meta->tree_all_nodes);
+            }
+            else
+            {
+                logNode("process_offer: durable vote fence refused block vote epoch=%lld",
+                        (long long)ep);
+            }
         }
         // pass_NodeMsgRSP(rsp.get(), route);
     }
@@ -511,3 +512,44 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
 
 }
 
+
+void Node::Service::process_pending_offers()
+{
+    MUTEX_INSPECTOR;
+    auto mf=getMetaFull();
+    for(auto it=pending_offers.begin(); it!=pending_offers.end(); )
+    {
+        auto offer=it->second;
+        if(!offer.valid() || !offer->hb.valid())
+        {
+            it=pending_offers.erase(it);
+            continue;
+        }
+        auto hb=offer->hb;
+        if(hb->new_epoch < epoch_current())
+        {
+            it=pending_offers.erase(it);
+            continue;
+        }
+        if(hb->prev_root_hash_1 != prev_root_hash_Z()
+           || hb->new_epoch != epoch_current())
+        {
+            ++it;
+            continue;
+        }
+        if(!offer->txs_hash.container.empty() && !data_cache_get(offer->txs_hash).valid())
+        {
+            ++it;
+            continue;
+        }
+        auto &bt=l_blocks[prev_root_hash_Z()];
+        bt.pushOfferREQ=offer;
+        bt.hb_0=hb;
+        if(mf->isMemberCommitte(this_node_name))
+            process_offer(offer,hb);
+        if(bt.processed || !mf->isMemberCommitte(this_node_name))
+            it=pending_offers.erase(it);
+        else
+            ++it;
+    }
+}

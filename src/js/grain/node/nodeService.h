@@ -7,6 +7,7 @@
 
 #include "hour_cache.h"
 #include <atomic>
+#include <mutex>
 #include <functional>
 #include "broadcaster.h"
 #include "QUORUM.h"
@@ -37,6 +38,7 @@
 #include "md/md_UnlockRoundREQ.h"
 #include "md/md_BlockStatusREQ.h"
 #include "md/md_BlockStart.h"
+#include "md/md_Abort.h"
 
 #include "blockMeta.h"
 
@@ -50,6 +52,7 @@ std::set<NODE_id> getValidators(TIME_mks block_timestamp, IDatabase* db);
 // #define HB_TIME_WINDOW 2
 #define HB_SEND_TIMEOUT 4
 #define HB_VERIFY_TIMEOUT 5
+#define HB_LOCK_TIMEOUT_SEC 10.0
 #define SLOT_MKS 3000000
 
 /// Мёртвая зона в конце слота (100 мс): лидера в ней нет.
@@ -103,6 +106,7 @@ namespace Node
         ALARM_OFFER_END,
         ALARM_VALIDATE_BLOCK_END,
         ALARM_SYNC_REQUIRED,   // дебаунс на получение head-сертов
+        ALARM_HB_LOCK,         // таймаут активного hb_lock
 
     };
     class Service:
@@ -152,6 +156,7 @@ namespace Node
         // (подпись лидера над payload), голый указатель, живёт весь вызов
 
 
+        bool GetTxREQ(const MsgData::GetTxREQ* r, const NODE_id & src_node, const route_t& route);
         bool GetTxRSP(const MsgData::GetTxRSP* r, const NODE_id & src_node, const route_t& route);
         bool PushOfferREQ(const MsgData::PushOfferREQ* r, const NODE_id & src_node, const route_t& route);
         bool TxCollectionREQ(const MsgData::TxCollection* r, const NODE_id & src_node, const route_t& route);
@@ -159,6 +164,10 @@ namespace Node
         bool PushOfferRSP(const MsgData::PushOfferRSP* r, const NODE_id & src_node, const route_t& route);
         bool PushOfferCERT(const MsgData::PushOfferCERT* r, const NODE_id & src_node, const route_t& route);
         bool ValidateBlockRSP(const MsgData::ValidateBlockRSP* r, const NODE_id & src_node, const route_t& route);
+
+        bool AbortOffer(const MsgData::AbortOffer* r, const NODE_id & src_node, const route_t& route);
+        bool AbortTargetRSP(const MsgData::AbortTargetRSP* r, const NODE_id & src_node, const route_t& route);
+        bool AbortTargetCERT(const MsgData::AbortTargetCERT* r, const NODE_id & src_node, const route_t& route);
 
         bool BlockDiffValidateREQ(const MsgData::BlockDiffValidateREQ* r, const NODE_id & src_node, const route_t& route);
 
@@ -209,6 +218,56 @@ namespace Node
 
         void TIMER_BLOCK_START();
         void ALARM_BLOCK_START_END();
+
+        // ── v2 abort by complete no-quorum proof ────────────────────────────
+        struct abort_state_t
+        {
+            REF_getter<MsgData::AbortTarget> target;
+            REF_getter<MsgData::AbortEvidence> evidence;
+            std::map<NODE_id,uint32_t> nodes;
+            blst_cpp::AggregateSignature agg_sig;
+            bool cert_sent=false;
+        };
+        std::map<THASH_id, abort_state_t> abort_states;
+        std::set<THASH_id> abort_offers_sent;
+        std::map<int64_t, THASH_id> signed_abort_targets;
+        // Own block votes by epoch.  This is the first, in-memory part of the
+        // durable vote journal; it prevents signing a second blockInfo even if
+        // l_blocks is cleared by a late commit.
+        std::map<int64_t, THASH_id> my_block_votes;
+        bool has_current_block_votes();
+        bool block_vote_begin(int64_t epoch, const REF_getter<MsgData::BlockInfo>& bi);
+        bool abort_target_begin(int64_t epoch, const REF_getter<MsgData::AbortTarget>& target);
+        // Signed offers for a future base/epoch: keep them and process once
+        // the local state catches up (otherwise a fast leader block1 offer
+        // would be lost by a node still committing block0).
+        std::map<THASH_id, REF_getter<MsgData::PushOfferREQ>> pending_offers;
+        void process_pending_offers();
+        REF_getter<MsgData::AbortTarget> make_abort_target();
+        bool verify_abort_evidence(const REF_getter<MsgData::AbortEvidence>& ev,
+                                   const REF_getter<MsgData::AbortTarget>& target,
+                                   BlockMetaFull* mf);
+        bool verify_abort_cert(const REF_getter<MsgData::AbortTargetCERT>& cert,
+                               BlockMetaFull* mf);
+        bool verify_abort_block_cert(const REF_getter<MsgData::ValidateBlockCERT>& lc,
+                                     BlockMetaFull* mf);
+        REF_getter<MsgData::ValidateBlockCERT> make_abort_block_cert(
+                const REF_getter<MsgData::AbortTargetCERT>& cert);
+        void maybe_create_abort_offer();
+        bool sign_abort_target(const REF_getter<MsgData::AbortOffer>& offer);
+        void commit_abort_target(const REF_getter<MsgData::AbortTargetCERT>& cert);
+        bool prepare_abort_state(const REF_getter<MsgData::AbortTarget>& target);
+        void send_abort_target_rsp(const REF_getter<MsgData::AbortOffer>& offer);
+        void ALARM_HB_LOCK(const timerEvent::TickAlarm* e);
+        bool hb_lock_acquire(const REF_getter<MsgData::HeartBeatREQ>& hb);
+        bool hb_lock_check(const REF_getter<MsgData::HeartBeatREQ>& hb);
+        bool hb_lock_check_hash(const THASH_id& hash);
+        void hb_lock_touch(const REF_getter<MsgData::HeartBeatREQ>& hb);
+        void hb_lock_touch_hash(const THASH_id& hash);
+        bool hb_lock_mark_block_voted(const REF_getter<MsgData::HeartBeatREQ>& hb);
+        void hb_lock_clear(const char* why);
+        REF_getter<MsgData::HeartBeatREQ> hb_lock_snapshot();
+        void hb_lock_schedule(uint64_t token);
         void ALARM_OFFER_END();
         void ALARM_VALIDATE_BLOCK_END();
 
@@ -230,7 +289,7 @@ namespace Node
         // void sync_watchdog_arm();
         // void sync_watchdog_stop();
 
-        std::map<std::pair<THASH_id,int>,block_leader> l_blocks;
+        std::map<THASH_id,block_leader> l_blocks;
         // Состояние, привязанное к конкретному hb (ключ — hb_hash).
         // Сюда постепенно переносим всё из l_blocks.
         struct hb_state_t {
@@ -240,6 +299,12 @@ namespace Node
             bool head_cert_sent= false;     // послали прев блок серт перед хб
         };
         std::map<THASH_id, hb_state_t> hb_blocks;
+        // Активный HB, на который нода дала обязательство (подписала RSP/голос).
+        // Новый HB не подписывается, пока hb_lock жив. Все обращения — под hb_lock_mx.
+        std::mutex hb_lock_mx;
+        REF_getter<MsgData::HeartBeatREQ> hb_lock;
+        uint64_t hb_lock_token=0;
+        bool hb_lock_block_voted=false;
         // Head-серты от других нод: по отправителю, для выбора максимальной высоты.
         std::map<NODE_id, REF_getter<MsgData::ValidateBlockCERT> > head_certs;
         // Серт-цель текущего синка: по нему фиксируем prev_block после сходимости.
@@ -307,6 +372,8 @@ namespace Node
         void commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT>& ba2,
                                      const REF_getter<MsgData::attachment_data>& atts);
         void finalize_round(const REF_getter<MsgData::attachment_data>& att, const REF_getter<MsgData::ValidateBlockCERT>& ba);
+        void commit_block_cert_if_current(const REF_getter<MsgData::ValidateBlockCERT>& cert,
+                                          const REF_getter<MsgData::attachment_data>& att);
         
         std::map<THASH_id/* block */,std::map<int, REF_getter<BlockMetaFull>> >block_meta;
                                     
@@ -375,6 +442,10 @@ namespace Node
         /// keyId ключа этой ноды в текущем состоянии (та версия, которой реально
         /// подписывает my_sk_bls); nullopt — ключа нет в bc_node.
         std::optional<uint32_t> my_bls_key_id();
+        /// keyId Ed-ключа этой ноды (та версия, которой подписывает my_sk_ed).
+        std::optional<uint32_t> my_ed_key_id();
+        /// Проверить Ed-подпись лидера у оффера; leader берётся из offer->hb.
+        bool verify_leader_signed_offer(const MsgData::PushOfferREQ* offer);
 
 
         void calc_fee_rewards_nodes(b_params& t, const REF_getter<MsgData::HeartBeatREQ> &lc, i128 total_fees);

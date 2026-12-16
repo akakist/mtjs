@@ -100,7 +100,7 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
     // Если мы уже исполняли этот раунд сами, применять диффы нельзя:
     // получится двойное изменение состояния (исполнение + применение).
     {
-        auto &btc=l_blocks[{b->prev_root, mf->round}];
+        auto &btc=l_blocks[b->prev_root];
         if(btc.processed)
         {
             logNode("apply_diffs: we already executed this round -> skip apply (block=%s)",
@@ -108,15 +108,15 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
             return;
         }
     }
-    // Аттач должен относиться к офферу, который мы приняли. Иначе это блок
-    // из брошенного раунда: его диффы не соответствуют нашему BlockInfo.
+    // If we have the active offer for this round, its diff attachment must
+    // belong to that offer.  (No offer certificate exists in v2.)
     {
-        auto &btc=l_blocks[{b->prev_root, mf->round}];
-        if(btc.pushOfferCERT.valid() && b->offer_hash != btc.pushOfferCERT->offer_hash)
+        auto &btc=l_blocks[b->prev_root];
+        if(btc.pushOfferREQ.valid() && b->offer_hash != btc.pushOfferREQ->getHash())
         {
             logNode("apply_diffs: att %s из чужого оффера (%s != %s) -> skip",
                     b->att_data_hash.str().c_str(), b->offer_hash.str().c_str(),
-                    btc.pushOfferCERT->offer_hash.str().c_str());
+                    btc.pushOfferREQ->getHash().str().c_str());
             return;
         }
     }
@@ -186,6 +186,15 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
         logNode("validate: my bls key not found in node state -> skip vote for %s",
                 b->getHash().str().c_str());
         return;
+    }
+    {
+        const int64_t ep=b->heart_beat->new_epoch;
+        if(!block_vote_begin(ep, b))
+        {
+            logNode("validate: durable vote fence refused block vote epoch=%lld",
+                    (long long)ep);
+            return;
+        }
     }
     REF_getter<MsgData::ValidateBlockRSP> rq=new MsgData::ValidateBlockRSP;
     rq->blockInfo=b;
@@ -305,9 +314,16 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
     }
     db_to_save_Z.clear();
 
-    sendEvent(ServiceEnum::BlockStreamer, new bcEvent::StreamBlock(ba, att, this));
+    if(!ba->abort_cert.valid())
+        sendEvent(ServiceEnum::BlockStreamer, new bcEvent::StreamBlock(ba, att, this));
 
     prev_block=ba;
+    if(!ba->abort_cert.valid())
+        broadcast_MsgEvent_via_broadcaster(ba.get(), mf->tree_all_nodes);
+    hb_lock_clear("commit");
+    abort_states.clear();
+    abort_offers_sent.clear();
+    signed_abort_targets.clear();
     // Точечная чистка кеша по известному хешу: дифф блока уже применён в состояние.
     if (hour_cache.opened() && prev_block.valid() && prev_block->blockInfo.valid()
         && prev_block->blockInfo->att_data_hash.container.size())
@@ -454,6 +470,7 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
         }
 #endif
     }
+    process_pending_offers();
 }
 
 void add_accepted(const REF_getter<MsgData::ValidateBlockRSP> &r,  const NODE_id& n, BlockMetaFull* mf, std::map<THASH_id, REF_getter<MsgData::ValidateBlockCERT> >& accepted, const i128& minstake, uint32_t src_ver)
@@ -533,7 +550,7 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
     // отставшая нода никогда не соберёт кворум и не сможет догнать.
 
     auto mf=getMetaFull();
-    auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
+    auto &bt=l_blocks[prev_root_hash_Z()];
 
     // if(!bt.block_status.valid())
     //     throw CommonError("if(!bt.block_status.valid())");
@@ -614,7 +631,7 @@ void Node::Service::ALARM_VALIDATE_BLOCK_END()
 {
     // logNode("void Node::Service::ALARM_VALIDATE_BLOCK_END()");
     auto mf=getMetaFull();
-    auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
+    auto &bt=l_blocks[prev_root_hash_Z()];
     THASH_id winner_all;
     i128 maxstake_all;
     THASH_id winner_com;
@@ -683,7 +700,26 @@ void Node::Service::ALARM_VALIDATE_BLOCK_END()
     else 
     {
         DBG(logNode("ALARM_VALIDATE_BLOCK_END: !quorum_all"));
+        maybe_create_abort_offer();
     }
+}
+
+
+void Node::Service::commit_block_cert_if_current(const REF_getter<MsgData::ValidateBlockCERT>& cert,
+                                                 const REF_getter<MsgData::attachment_data>& att)
+{
+    MUTEX_INSPECTOR;
+    if(!att.valid() || !cert.valid() || !cert->blockInfo.valid())
+        return;
+    if(!prev_block.valid()
+       || cert->blockInfo->heart_beat->new_epoch != epoch_current()
+       || cert->blockInfo->prev_root != prev_root_hash_Z())
+        return;
+    auto &bt=l_blocks[prev_root_hash_Z()];
+    if(bt.processed || bt.diff_applied)
+        commitFinalBlock(cert, att);
+    else
+        finalize_round(att, cert);
 }
 
 bool Node::Service::ValidateBlockCERT(const MsgData::ValidateBlockCERT* r, const NODE_id & src_node, const route_t &route)
@@ -693,6 +729,43 @@ bool Node::Service::ValidateBlockCERT(const MsgData::ValidateBlockCERT* r, const
     if(!verify_block_cert(r,mf.get()))
         return true;
     data_cache_add(r->getHash(),r);
+
+    // A valid certificate for the next block is enough to commit even if this
+    // node missed the offer or did not aggregate the votes itself.  We still
+    // need the attachment_data to apply its diffs; fetch it by hash if needed.
+    if(prev_block.valid()
+       && r->blockInfo->heart_beat->new_epoch == epoch_current()
+       && r->blockInfo->prev_root == prev_root_hash_Z()
+       && !r->blockInfo->att_data_hash.container.empty())
+    {
+        auto cert=REF_getter<MsgData::ValidateBlockCERT>(r);
+        auto att_hash=r->blockInfo->att_data_hash;
+        auto av=data_cache_get(att_hash);
+        if(av.valid())
+        {
+            auto *att=dynamic_cast<MsgData::attachment_data*>(av.get());
+            if(att)
+                commit_block_cert_if_current(cert, REF_getter<MsgData::attachment_data>(att));
+            return true;
+        }
+        // Request the attachment from one of the certificate signers.
+        auto it=r->node_validators.begin();
+        if(it==r->node_validators.end())
+            return true;
+        auto ip=mf->getIP(it->first);
+        if(!ip)
+            return true;
+        async_dl(att_hash, *ip, [this,cert,att_hash](bool ok)->void {
+            if(!ok)
+                return;
+            auto av2=data_cache_get(att_hash);
+            auto *att=dynamic_cast<MsgData::attachment_data*>(av2.get());
+            if(att)
+                commit_block_cert_if_current(cert, REF_getter<MsgData::attachment_data>(att));
+        });
+        return true;
+    }
+
     /// тема догона
     if(!prev_block.valid())
     {

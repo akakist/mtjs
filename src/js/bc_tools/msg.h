@@ -91,6 +91,11 @@ namespace msgid
         TxCollection,
         NodeSet,
         SlashEvidence,
+        AbortTarget,
+        AbortEvidence,
+        AbortOffer,
+        AbortTargetRSP,
+        AbortTargetCERT,
     };
 
 }

@@ -65,6 +65,9 @@ public:
             numeric_names.push_back(n);
             desc.push_back(rocksdb::ColumnFamilyDescriptor(n, cf_opts));
         }
+        // Permanent (INFINITE) family: never dropped by cleanup().  It stores
+        // own votes / abort records that must survive restarts.
+        desc.push_back(rocksdb::ColumnFamilyDescriptor("infinite", cf_opts));
 
         std::vector<rocksdb::ColumnFamilyHandle*> handles;
         rocksdb::Status s = rocksdb::DB::Open(rocksdb::DBOptions(opt), path, desc, &handles, &db);
@@ -75,11 +78,13 @@ public:
         {
             if (h->GetName() == rocksdb::kDefaultColumnFamilyName)
             { default_cf = h; continue; }
+            if (h->GetName() == "infinite")
+            { infinite_cf = h; continue; }
             // только числовые имена (часовые бакеты), default уже отложен
             cfs.emplace(std::stoll(h->GetName()), h);
         }
-        if (!default_cf)
-            throw CommonError("HourCache: no default cf");
+        if (!default_cf || !infinite_cf)
+            throw CommonError("HourCache: missing default/infinite cf");
 
         hour(now_hour(), true);   // убедиться, что текущий час есть
     }
@@ -88,6 +93,8 @@ public:
     {
         for (auto &z : cfs) delete z.second;
         cfs.clear();
+        delete infinite_cf;
+        infinite_cf = nullptr;
         default_cf = nullptr;
         delete db;
         db = nullptr;
@@ -99,6 +106,21 @@ public:
         auto *cf = hour(now_hour(), true);
         rocksdb::Status s = db->Put(rocksdb::WriteOptions(), cf, hash, body);
         if (!s.ok()) throw CommonError("HourCache put %s", s.ToString().c_str());
+    }
+
+    // Permanent store (INFINITE).  No cleanup; used for own vote records.
+    void put_inf(const std::string &key, const std::string &body)
+    {
+        if (!infinite_cf)
+            throw CommonError("HourCache: infinite cf not open");
+        rocksdb::Status s = db->Put(rocksdb::WriteOptions(), infinite_cf, key, body);
+        if (!s.ok()) throw CommonError("HourCache put_inf %s", s.ToString().c_str());
+    }
+    bool get_inf(const std::string &key, std::string &body)
+    {
+        if (!infinite_cf)
+            return false;
+        return db->Get(rocksdb::ReadOptions(), infinite_cf, key, &body).ok();
     }
 
     bool get(const std::string &hash, std::string &body)
@@ -184,6 +206,7 @@ private:
     int keep = 3;
     rocksdb::DB *db = nullptr;
     rocksdb::ColumnFamilyHandle *default_cf = nullptr;
+    rocksdb::ColumnFamilyHandle *infinite_cf = nullptr;
     std::map<int64_t, rocksdb::ColumnFamilyHandle*> cfs;
     std::shared_ptr<rocksdb::Cache> block_cache;
 };

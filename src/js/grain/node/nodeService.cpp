@@ -324,11 +324,179 @@ bool Node::Service::on_alarm(const timerEvent::TickAlarm *e)
         }
         return true;
     }
+    case timers::ALARM_HB_LOCK:
+    {
+        MUTEX_INSPECTOR;
+        ALARM_HB_LOCK(e);
+        return true;
+    }
 
     default: logNode("unhandled alarm %d",e->tid);
     }
 
     return false;
+}
+
+// Проверка под mutex, что hb_lock пуст или принадлежит этому же HB.
+bool Node::Service::hb_lock_check_hash(const THASH_id& hash)
+{
+    std::lock_guard<std::mutex> g(hb_lock_mx);
+    return !hb_lock.valid() || hb_lock->getHash() == hash;
+}
+
+bool Node::Service::hb_lock_check(const REF_getter<MsgData::HeartBeatREQ>& hb)
+{
+    if (!hb.valid()) return false;
+    return hb_lock_check_hash(hb->getHash());
+}
+
+REF_getter<MsgData::HeartBeatREQ> Node::Service::hb_lock_snapshot()
+{
+    std::lock_guard<std::mutex> g(hb_lock_mx);
+    return hb_lock;
+}
+
+void Node::Service::hb_lock_schedule(uint64_t token)
+{
+    sendEvent(ServiceEnum::Timer,
+              new timerEvent::ResetAlarm(timers::ALARM_HB_LOCK,
+                                         toRef(std::to_string(token)),
+                                         NULL, HB_LOCK_TIMEOUT_SEC, this));
+}
+
+// Захват на успешном подписании стартблока (или создании HB лидером).
+// Если lock уже стоит на другом HB — false: подписывать/создавать нельзя.
+bool Node::Service::hb_lock_acquire(const REF_getter<MsgData::HeartBeatREQ>& hb)
+{
+    if (!hb.valid()) return false;
+    uint64_t token = 0;
+    bool started = false;
+    {
+        std::lock_guard<std::mutex> g(hb_lock_mx);
+        if (!hb_lock.valid())
+        {
+            hb_lock = hb;
+            hb_lock_block_voted = false;
+            token = ++hb_lock_token;
+            started = true;
+        }
+        else if (hb_lock->getHash() == hb->getHash())
+        {
+            token = hb_lock_token;
+        }
+        else
+        {
+            return false;
+        }
+    }
+    if (started)
+    {
+        hb_lock_schedule(token);
+        logNode("hb_lock: acquired hb=%s round=%d",
+                hb->getHash().str().c_str(), (int)hb->round);
+    }
+    return true;
+}
+
+void Node::Service::hb_lock_touch_hash(const THASH_id& hash)
+{
+    uint64_t token = 0;
+    bool arm = false;
+    {
+        std::lock_guard<std::mutex> g(hb_lock_mx);
+        if (hb_lock.valid() && !hb_lock_block_voted
+            && hb_lock->getHash() == hash)
+        {
+            token = hb_lock_token;
+            arm = true;
+        }
+    }
+    if (arm)
+        hb_lock_schedule(token);
+}
+
+void Node::Service::hb_lock_touch(const REF_getter<MsgData::HeartBeatREQ>& hb)
+{
+    if (hb.valid())
+        hb_lock_touch_hash(hb->getHash());
+}
+
+// После собственного ValidateBlockRSP lock становится жёстким: таймер его
+// больше не снимает (release только commit/sync).
+bool Node::Service::hb_lock_mark_block_voted(const REF_getter<MsgData::HeartBeatREQ>& hb)
+{
+    if (!hb.valid()) return false;
+    uint64_t token = 0;
+    {
+        std::lock_guard<std::mutex> g(hb_lock_mx);
+        if (!hb_lock.valid() || hb_lock->getHash() != hb->getHash())
+            return false;
+        hb_lock_block_voted = true;
+        token = hb_lock_token;
+    }
+    sendEvent(ServiceEnum::Timer,
+              new timerEvent::StopAlarm(timers::ALARM_HB_LOCK,
+                                        toRef(std::to_string(token)), this));
+    logNode("hb_lock: block voted -> hard lock hb=%s", hb->getHash().str().c_str());
+    return true;
+}
+
+void Node::Service::hb_lock_clear(const char* why)
+{
+    uint64_t token = 0;
+    std::string hash;
+    bool had = false;
+    {
+        std::lock_guard<std::mutex> g(hb_lock_mx);
+        if (hb_lock.valid())
+        {
+            token = hb_lock_token;
+            hash = hb_lock->getHash().str();
+            hb_lock = nullptr;
+            hb_lock_block_voted = false;
+            ++hb_lock_token;
+            had = true;
+        }
+    }
+    if (had)
+    {
+        sendEvent(ServiceEnum::Timer,
+                  new timerEvent::StopAlarm(timers::ALARM_HB_LOCK,
+                                            toRef(std::to_string(token)), this));
+        logNode("hb_lock: cleared (%s) hb=%s", why, hash.c_str());
+    }
+}
+
+void Node::Service::ALARM_HB_LOCK(const timerEvent::TickAlarm* e)
+{
+    uint64_t token = 0;
+    if (e && e->data.valid())
+        token = strtoull(e->data->container.c_str(), nullptr, 10);
+    bool had = false;
+    bool hard = false;
+    std::string hash;
+    {
+        std::lock_guard<std::mutex> g(hb_lock_mx);
+        if (!hb_lock.valid() || token != hb_lock_token)
+        {
+            logNode("hb_lock: stale alarm token=%llu", (unsigned long long)token);
+            return;
+        }
+        had = true;
+        hard = hb_lock_block_voted;
+        hash = hb_lock->getHash().str();
+        if (!hard)
+        {
+            hb_lock = nullptr;
+            hb_lock_block_voted = false;
+            ++hb_lock_token;
+        }
+    }
+    if (!had) return;
+    if (hard)
+        logNode("hb_lock: timeout ignored (block already voted) hb=%s", hash.c_str());
+    else
+        logNode("hb_lock: timeout -> released hb=%s", hash.c_str());
 }
 
 bool Node::Service::handleEvent(const REF_getter<Event::Base> &e)
@@ -558,8 +726,16 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
             return BlockStartCERT(static_cast<const MsgData::BlockStartCERT *>(msg.get()), m->node_signer, m->route);
         case msgid::ValidateBlockRSP:
             return ValidateBlockRSP(static_cast<const MsgData::ValidateBlockRSP *>(msg.get()), m->node_signer, m->route);
+        case msgid::AbortOffer:
+            return AbortOffer(static_cast<const MsgData::AbortOffer *>(msg.get()), m->node_signer, m->route);
+        case msgid::AbortTargetRSP:
+            return AbortTargetRSP(static_cast<const MsgData::AbortTargetRSP *>(msg.get()), m->node_signer, m->route);
+        case msgid::AbortTargetCERT:
+            return AbortTargetCERT(static_cast<const MsgData::AbortTargetCERT *>(msg.get()), m->node_signer, m->route);
         case msgid::BlockStartREQ:
             return BlockStartREQ(static_cast<const MsgData::BlockStartREQ *>(msg.get()), m->node_signer, m->route);
+        case msgid::GetTxREQ:
+            return GetTxREQ(static_cast<const MsgData::GetTxREQ *>(msg.get()), m->node_signer, m->route);
         case msgid::PushOfferCERT:
             return PushOfferCERT(static_cast<const MsgData::PushOfferCERT *>(msg.get()), m->node_signer, m->route);
         case msgid::PushOfferREQ:
@@ -633,6 +809,8 @@ bool Node::Service::NodeMsgRSP(const bcEvent::NodeMsgRSP *m)
         return GetTxRSP(static_cast<const MsgData::GetTxRSP *>(ee.get()), m->node_signer, m->route);
     case msgid::ValidateBlockRSP:
         return ValidateBlockRSP(static_cast<const MsgData::ValidateBlockRSP *>(ee.get()), m->node_signer, m->route);
+    case msgid::AbortTargetRSP:
+        return AbortTargetRSP(static_cast<const MsgData::AbortTargetRSP *>(ee.get()), m->node_signer, m->route);
     default:
         throw CommonError("unhandled22 p020 %s", msgName(id));
         break;
@@ -771,6 +949,54 @@ std::optional<uint32_t> Node::Service::my_bls_key_id()
     if (!nd.valid())
         return std::nullopt;
     return nd->find_bls_key_version(blst_cpp::PublicKey(my_sk_bls));
+}
+
+std::optional<uint32_t> Node::Service::my_ed_key_id()
+{
+    auto nd = cells::getNodeNoCreateConst(root.get(), db_state.get(), this_node_name);
+    if (!nd.valid())
+        return std::nullopt;
+    const std::string pk=extract_public_ed(my_sk_ed);
+    for (size_t i=nd->ed_keys_count(); i--; )
+        if (nd->get_ed_key((uint32_t)i)==pk)
+            return (uint32_t)i;
+    return std::nullopt;
+}
+
+bool Node::Service::verify_leader_signed_offer(const MsgData::PushOfferREQ* offer)
+{
+    MUTEX_INSPECTOR;
+    if(!offer || !offer->hb.valid())
+    {
+        logNode("offer verify: no hb");
+        return false;
+    }
+    auto nd=cells::getNodeNoCreateConst(root.get(), db_state.get(), offer->leader);
+    if(!nd.valid())
+    {
+        logNode("offer verify: unknown leader %s", offer->leader.container.c_str());
+        return false;
+    }
+    if(offer->leader_ed_key_id >= nd->ed_keys_count())
+    {
+        logNode("offer verify: bad ed keyId=%u for leader %s",
+                (unsigned)offer->leader_ed_key_id, offer->leader.container.c_str());
+        return false;
+    }
+    if(offer->leader_sig.size()!=crypto_sign_BYTES)
+    {
+        logNode("offer verify: missing/bad ed signature for leader %s",
+                offer->leader.container.c_str());
+        return false;
+    }
+    if(!verify_ed_pk(nd->get_ed_key(offer->leader_ed_key_id),
+                     offer->leader_sig, offer->getSignHash()))
+    {
+        logNode("offer verify: ed signature mismatch for leader %s",
+                offer->leader.container.c_str());
+        return false;
+    }
+    return true;
 }
 
 void Node::Service::apply_slash_evidence(b_params &b)
@@ -1163,6 +1389,11 @@ bool Node::Service::verify_block_all(const REF_getter<MsgData::ValidateBlockCERT
     /// BlockInfo содержит att_data_hash и new_root_hash1 — проверяются и хеш аттача, и корень.
     if(!lc.valid())
         return false;
+    if(lc->abort_cert.valid())
+    {
+        auto mf=getMetaFull();
+        return verify_abort_block_cert(lc, mf.get());
+    }
     {
         MUTEX_INSPECTOR;
         std::vector<blst_cpp::PublicKey> agg_pk;
@@ -1230,6 +1461,8 @@ bool Node::Service::verify_block_cert(const REF_getter<MsgData::ValidateBlockCER
 {
     if(!c.valid() || !c->blockInfo.valid() || !c->blockInfo->heart_beat.valid())
         return false;
+    if(c->abort_cert.valid())
+        return verify_abort_block_cert(c, mf);
     std::vector<blst_cpp::PublicKey> pks;
     i128 stake=i128(0);
     for(auto& n: c->node_validators)
@@ -1301,7 +1534,7 @@ bool Node::Service::GetPrevBlockRSP(const bcEvent::GetPrevBlockRSP *e)
     // Синк сейчас снесёт незавершённое состояние — ждём коммита или смены раунда.
     {
         auto mf2=getMetaFull();
-        auto &btc=l_blocks[{prev_root_hash_Z(),mf2->round}];
+        auto &btc=l_blocks[prev_root_hash_Z()];
         if(btc.processed)
         {
             logNode("sync: block in flight (processed) -> defer");
@@ -1550,7 +1783,7 @@ void Node::Service::finalize_round(const REF_getter<MsgData::attachment_data>& a
     MUTEX_INSPECTOR;
     // logNode("Node::Service::finalize_round @34");
     auto mf=getMetaFull();
-    auto &bt=l_blocks[{prev_root_hash_Z(),mf->round}];
+    auto &bt=l_blocks[prev_root_hash_Z()];
 
     std::map<std::string,std::string> leaves;
     {

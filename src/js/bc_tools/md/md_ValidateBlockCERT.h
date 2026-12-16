@@ -2,6 +2,7 @@
 #include "md_Base.h"
 
 #include "md_BlockInfo.h"
+#include "md_Abort.h"
 #include <set>
 #include "blst_cp.h"
 namespace MsgData
@@ -27,6 +28,9 @@ namespace MsgData
         REF_getter<BlockInfo> blockInfo;
         std::map<NODE_id,uint32_t> node_validators;
         blst_cpp::AggregateSignature agg_sig;
+        // v2: an abort block is carried as a normal (synthetic) BlockInfo plus
+        // the abort-target certificate.  Normal blocks leave this null.
+        REF_getter<AbortTargetCERT> abort_cert;
         void update(Blake2bHasher& h) const;
         void pack(outBuffer& b) const final;
         void unpack(inBuffer& b) final;
@@ -41,6 +45,9 @@ inline void MsgData::ValidateBlockCERT::pack(outBuffer &b) const
     Base::pack(b);
     b << blockInfo;
     b << node_validators << agg_sig;
+    b << (int)(abort_cert.valid() ? 1 : 0);
+    if(abort_cert.valid())
+        b << abort_cert;
     XPASS;
 }
 inline void MsgData::ValidateBlockCERT::unpack(inBuffer &b)
@@ -50,6 +57,10 @@ inline void MsgData::ValidateBlockCERT::unpack(inBuffer &b)
     Base::unpack(b);
     b >> blockInfo;
     b >> node_validators >> agg_sig;
+    int has_abort=0;
+    b >> has_abort;
+    if(has_abort)
+        b >> abort_cert;
     XPASS;
 }
 
@@ -60,6 +71,9 @@ inline void MsgData::ValidateBlockCERT::update(Blake2bHasher &h) const
     {
         h.update(z.first.container); h.update(std::to_string(z.second));
     }
+    h.update(std::string(abort_cert.valid() ? "1" : "0"));
+    if(abort_cert.valid())
+        h.update(abort_cert->getHash().container);
 }
 
 inline outBuffer & operator<< (outBuffer& b,const REF_getter<MsgData::ValidateBlockCERT> &s)

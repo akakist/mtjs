@@ -62,6 +62,11 @@ const char *msgName(int id)
     case msgid::TxCollection: return "TxCollection";
     case msgid::PushOfferRSP: return "PushOfferRSP";
     case msgid::NodeSet: return "NodeSet";
+    case msgid::AbortTarget: return "AbortTarget";
+    case msgid::AbortEvidence: return "AbortEvidence";
+    case msgid::AbortOffer: return "AbortOffer";
+    case msgid::AbortTargetRSP: return "AbortTargetRSP";
+    case msgid::AbortTargetCERT: return "AbortTargetCERT";
     default:
         return "unknown";
     }

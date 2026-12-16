@@ -11,4 +11,5 @@ add_library(node-serviceS STATIC
     reader.cpp
     blocks.cpp
     offer.cpp
+    abort.cpp
 )

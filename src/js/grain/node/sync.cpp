@@ -245,22 +245,26 @@ bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
         if(new_pb.valid())
         {
             prev_block=new_pb;
+            hb_lock_clear("sync");
             l_blocks.clear();
             block_meta.clear();
             logNode("sync: done epoch=%lld root=%s",
                     (long long)prev_block->blockInfo->heart_beat->new_epoch,
                     prev_root_hash_Z().str().c_str());
+            process_pending_offers();
         }
         else if(sync_target.valid() && sync_target->blockInfo.valid()
                 && sync_target->blockInfo->new_root_hash1 == roothash)
         {
             // Синк по head-серту: корень сошёлся -> фиксируем этот блок.
             prev_block = sync_target;
+            hb_lock_clear("sync");
             sync_target = nullptr;
             l_blocks.clear();
             block_meta.clear();
             logNode("sync: done, prev_block adopted from head cert epoch=%lld",
                     (long long)prev_block->blockInfo->heart_beat->new_epoch);
+            process_pending_offers();
         }
         else
         {
