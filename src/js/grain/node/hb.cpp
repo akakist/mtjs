@@ -66,6 +66,7 @@ bool Node::Service::GetTxRSP(const MsgData::GetTxRSP *r, const NODE_id &src_node
         }
         transaction_pool.insert({h, z});
     }
+    sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_BLOCK_START_END,NULL,NULL, 0.02,this));
     
     XPASS;
     return true;

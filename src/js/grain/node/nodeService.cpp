@@ -298,6 +298,12 @@ bool Node::Service::on_alarm(const timerEvent::TickAlarm *e)
         ALARM_OFFER_END();
         return true;
     }
+    case timers::ALARM_BLOCK_START_END:
+    {
+        MUTEX_INSPECTOR;
+        ALARM_BLOCK_START_END();
+        return true;
+    }
     // ALARM_BLOCK_START_END больше не используется: сборку оффера
     // дёргает TIMER_BLOCK_START, потому что RSP приходят по одному разу.
     case timers::ALARM_SYNC_WATCHDOG:

@@ -242,11 +242,15 @@ bool Node::Service::PushOfferREQ(const MsgData::PushOfferREQ *r, const NODE_id &
     // collection wait for TxCollectionREQ (which calls process_offer too).
     if(mf->isMemberCommitte(this_node_name))
     {
-        if(r->txs_hash.container.empty() || data_cache_get(r->txs_hash).valid())
+        if(r->txs_hash.container.empty())
+            throw CommonError("if(r->txs_hash.container.empty())");
+        if(!data_cache_get(r->txs_hash).valid())
+            throw CommonError("if(!data_cache_get(r->txs_hash).valid())");
+        // if(r->txs_hash.container.empty())
             process_offer(r, r->hb);
-        else
-            logNode("PushOfferREQ: tx collection %s not cached yet -> wait",
-                    r->txs_hash.str().c_str());
+        // else
+        //     logNode("PushOfferREQ: tx collection %s not cached yet -> wait",
+        //             r->txs_hash.str().c_str());
     }
     return true;
 }
