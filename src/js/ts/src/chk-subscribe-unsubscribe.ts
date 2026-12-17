@@ -35,8 +35,10 @@ function errStr(e: any): string {
 }
 
 const pending: { [h: string]: { resolve: (b: Block) => void; reject: (e: any) => void; timer: any } } = {};
+const txSeenBlocks: { [h: string]: Block } = {};
 let subBlocks = 0;
 mtjs.tx_subscribe(node, (b: Block) => {
+    for (const h of b.tx_hashes) { if (!txSeenBlocks[h]) txSeenBlocks[h] = b; }
     subBlocks++;
     for (const h of b.tx_hashes) {
         const p = pending[h];
@@ -44,6 +46,7 @@ mtjs.tx_subscribe(node, (b: Block) => {
     }
 });
 function waitTx(h: string, to: number): Promise<Block> {
+    if (txSeenBlocks[h]) { const b = txSeenBlocks[h]; delete txSeenBlocks[h]; return Promise.resolve(b); }
     return new Promise<Block>((res, rej) => {
         const timer = setTimeout(() => {
             delete pending[h];
@@ -142,6 +145,7 @@ async function t2_unsubscribe() {
 
     // re-subscribe
     mtjs.tx_subscribe(node, (b: Block) => {
+    for (const h of b.tx_hashes) { if (!txSeenBlocks[h]) txSeenBlocks[h] = b; }
         subBlocks++;
         for (const h of b.tx_hashes) {
             const p = pending[h];

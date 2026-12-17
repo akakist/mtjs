@@ -61,7 +61,12 @@ function errStr(e) {
     return String(e);
 }
 const pending = {};
+const txSeenBlocks = {};
 mtjs.tx_subscribe(node, (b) => {
+    for (const h of b.tx_hashes) {
+        if (!txSeenBlocks[h])
+            txSeenBlocks[h] = b;
+    }
     for (const h of b.tx_hashes) {
         const p = pending[h];
         if (p) {
@@ -72,6 +77,11 @@ mtjs.tx_subscribe(node, (b) => {
     }
 });
 function waitTx(h, to) {
+    if (txSeenBlocks[h]) {
+        const b = txSeenBlocks[h];
+        delete txSeenBlocks[h];
+        return Promise.resolve(b);
+    }
     return new Promise((res, rej) => {
         const timer = setTimeout(() => {
             delete pending[h];
@@ -326,7 +336,7 @@ async function main() {
         check(es.indexOf("already init") >= 0, "errstr mentions already init");
         const admin1 = await mtjs.get_contract_data(node, "gym", "admin", 3);
         check(admin1.found === true, "admin still found");
-        check(admin1.value === admin0.value, "admin unchanged: " + admin0.value + " -> " + admin1.value);
+        check(jstr(admin1.value) === jstr(admin0.value), "admin unchanged: " + jstr(admin0.value) + " -> " + jstr(admin1.value));
     }
     {
         console.log("\n[t5] markUsed on nonexistent entry_id: no entry, passes unchanged");

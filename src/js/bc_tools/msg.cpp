@@ -57,10 +57,8 @@ const char *msgName(int id)
     case msgid::BlockStartCERT: return "BlockStartCERT";
     case msgid::BlockStartREQ: return "BlockStartREQ";
     case msgid::BlockStartRSP: return "BlockStartRSP";
-    case msgid::PushOfferCERT: return "PushOfferCERT";
     case msgid::PushOfferREQ: return "PushOfferREQ";
     case msgid::TxCollection: return "TxCollection";
-    case msgid::PushOfferRSP: return "PushOfferRSP";
     case msgid::NodeSet: return "NodeSet";
     case msgid::AbortTarget: return "AbortTarget";
     case msgid::AbortEvidence: return "AbortEvidence";

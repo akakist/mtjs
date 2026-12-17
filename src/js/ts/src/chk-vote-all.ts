@@ -33,13 +33,16 @@ function errStr(e: any): string {
 }
 
 const pending: { [h: string]: { resolve: (b: Block) => void; reject: (e: any) => void; timer: any } } = {};
+const txSeenBlocks: { [h: string]: Block } = {};
 mtjs.tx_subscribe(node, (b: Block) => {
+    for (const h of b.tx_hashes) { if (!txSeenBlocks[h]) txSeenBlocks[h] = b; }
     for (const h of b.tx_hashes) {
         const p = pending[h];
         if (p) { delete pending[h]; clearTimeout(p.timer); p.resolve(b); }
     }
 });
 function waitTx(h: string, to: number): Promise<Block> {
+    if (txSeenBlocks[h]) { const b = txSeenBlocks[h]; delete txSeenBlocks[h]; return Promise.resolve(b); }
     return new Promise<Block>((res, rej) => {
         const timer = setTimeout(() => {
             delete pending[h];

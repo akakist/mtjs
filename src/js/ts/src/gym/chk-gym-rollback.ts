@@ -54,13 +54,16 @@ function errStr(e: any): string {
 }
 
 const pending: { [h: string]: { resolve: (b: Block) => void; reject: (e: any) => void; timer: any } } = {};
+const txSeenBlocks: { [h: string]: Block } = {};
 mtjs.tx_subscribe(node, (b: Block) => {
+    for (const h of b.tx_hashes) { if (!txSeenBlocks[h]) txSeenBlocks[h] = b; }
     for (const h of b.tx_hashes) {
         const p = pending[h];
         if (p) { delete pending[h]; clearTimeout(p.timer); p.resolve(b); }
     }
 });
 function waitTx(h: string, to: number): Promise<Block> {
+    if (txSeenBlocks[h]) { const b = txSeenBlocks[h]; delete txSeenBlocks[h]; return Promise.resolve(b); }
     return new Promise<Block>((res, rej) => {
         const timer = setTimeout(() => {
             delete pending[h];
@@ -302,7 +305,7 @@ async function main() {
         check(es.indexOf("already init") >= 0, "errstr mentions already init");
         const admin1 = await mtjs.get_contract_data(node, "gym", "admin", 3);
         check(admin1.found === true, "admin still found");
-        check(admin1.value === admin0.value, "admin unchanged: " + admin0.value + " -> " + admin1.value);
+        check(jstr(admin1.value) === jstr(admin0.value), "admin unchanged: " + jstr(admin0.value) + " -> " + jstr(admin1.value));
     }
 
     {

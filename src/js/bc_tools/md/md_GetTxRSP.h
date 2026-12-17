@@ -17,9 +17,12 @@ namespace MsgData
         {
         }
 
+        // HB this response belongs to; needed to collect empty answers per slot.
+        THASH_id hb_hash;
         std::vector<REF_getter<MsgData::TX>>  trs;
         void update(Blake2bHasher& h) const
         {
+            h.update(hb_hash.container);
             for(auto& z:trs )
             {
                 h.update(z->tx_body);
@@ -32,12 +35,14 @@ namespace MsgData
             MUTEX_INSPECTOR;
 
             Base::pack(b);
+            b<<hb_hash;
             b<<trs;
         }
         void unpack(inBuffer& b) final
         {
             MUTEX_INSPECTOR;
             Base::unpack(b);
+            b>>hb_hash;
             b>>trs;
         }
 

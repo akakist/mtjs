@@ -103,7 +103,7 @@ namespace Node
         ALARM_DL_TIMEOUT,   // шаг 3: повтор сбора сертификата 2/3
         TIMER_BLOCK_START,
         ALARM_BLOCK_START_END,
-        ALARM_OFFER_END,
+        ALARM_TX_DEBOUNCE,
         ALARM_VALIDATE_BLOCK_END,
         ALARM_SYNC_REQUIRED,   // дебаунс на получение head-сертов
         ALARM_HB_LOCK,         // таймаут активного hb_lock
@@ -161,8 +161,6 @@ namespace Node
         bool PushOfferREQ(const MsgData::PushOfferREQ* r, const NODE_id & src_node, const route_t& route);
         bool TxCollectionREQ(const MsgData::TxCollection* r, const NODE_id & src_node, const route_t& route);
         bool ValidateBlockCERT(const MsgData::ValidateBlockCERT* r, const NODE_id & src_node, const route_t& route);
-        bool PushOfferRSP(const MsgData::PushOfferRSP* r, const NODE_id & src_node, const route_t& route);
-        bool PushOfferCERT(const MsgData::PushOfferCERT* r, const NODE_id & src_node, const route_t& route);
         bool ValidateBlockRSP(const MsgData::ValidateBlockRSP* r, const NODE_id & src_node, const route_t& route);
 
         bool AbortOffer(const MsgData::AbortOffer* r, const NODE_id & src_node, const route_t& route);
@@ -188,7 +186,6 @@ namespace Node
         bool BlockStartCERT(const MsgData::BlockStartCERT *r, const NODE_id &src_node, const route_t &route);
 
         bool verify_blockStartCERT(const REF_getter<MsgData::BlockStartCERT>& blockStartCERT);
-        bool verify_pushOfferCERT(const REF_getter<MsgData::PushOfferCERT> &c, BlockMetaFull* mf);
 
 
         struct block_leader
@@ -200,7 +197,6 @@ namespace Node
             REF_getter<MsgData::BlockStartCERT> blockStartCERT = nullptr;
 
             REF_getter<MsgData::PushOfferREQ> pushOfferREQ = nullptr;
-            REF_getter<MsgData::PushOfferCERT> pushOfferCERT = nullptr;
             bool pushOfferCERT_sent=false;
             // один оффер = одно исполнение на (prev_root, round)
             bool processed=false;
@@ -218,6 +214,8 @@ namespace Node
 
         void TIMER_BLOCK_START();
         void ALARM_BLOCK_START_END();
+        void ALARM_TX_DEBOUNCE();
+        bool tx_quorum_reached(const THASH_id& hb_hash);
 
         // ── v2 abort by complete no-quorum proof ────────────────────────────
         struct abort_state_t
@@ -268,7 +266,6 @@ namespace Node
         void hb_lock_clear(const char* why);
         REF_getter<MsgData::HeartBeatREQ> hb_lock_snapshot();
         void hb_lock_schedule(uint64_t token);
-        void ALARM_OFFER_END();
         void ALARM_VALIDATE_BLOCK_END();
 
 
@@ -297,6 +294,7 @@ namespace Node
             bool replied_offer=false;        // ответили PushOfferRSP на оффер этого hb
             bool executed=false;             // уже исполнили оффер этого hb
             bool head_cert_sent= false;     // послали прев блок серт перед хб
+            std::set<NODE_id> tx_responded; // nodes that answered GetTxREQ (even empty)
         };
         std::map<THASH_id, hb_state_t> hb_blocks;
         // Активный HB, на который нода дала обязательство (подписала RSP/голос).
@@ -439,6 +437,7 @@ namespace Node
         THASH_id execute_block(b_params &b,  const REF_getter<MsgData::HeartBeatREQ> &lc, MsgData::TxCollection* txs);
         /// Детерминированный слэш: проверить эвиденс двойной подписи и сжечь стейк.
         void apply_slash_evidence(b_params &b);
+        bool removeTreeChildByDbId(const std::string& dbid, Rollback* roll, TIME_mks block_ts);
         /// keyId ключа этой ноды в текущем состоянии (та версия, которой реально
         /// подписывает my_sk_bls); nullopt — ключа нет в bc_node.
         std::optional<uint32_t> my_bls_key_id();

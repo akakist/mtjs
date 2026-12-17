@@ -31,8 +31,10 @@ function errStr(e: any): string {
 }
 
 const pending: { [h: string]: { resolve: (b: Block) => void; reject: (e: any) => void; timer: any } } = {};
+const txSeenBlocks: { [h: string]: Block } = {};
 const recentBlocks: { [h: string]: Block } = {};
 mtjs.tx_subscribe(node, (b: Block) => {
+    for (const h of b.tx_hashes) { if (!txSeenBlocks[h]) txSeenBlocks[h] = b; }
     for (const h of b.tx_hashes) {
         recentBlocks[h] = b;
         const p = pending[h];
@@ -42,6 +44,7 @@ mtjs.tx_subscribe(node, (b: Block) => {
     if (ks.length > 500) delete recentBlocks[ks[0]];
 });
 function waitTx(h: string, to: number): Promise<Block> {
+    if (txSeenBlocks[h]) { const b = txSeenBlocks[h]; delete txSeenBlocks[h]; return Promise.resolve(b); }
     if (recentBlocks[h]) { const b = recentBlocks[h]; delete recentBlocks[h]; return Promise.resolve(b); }
     return new Promise<Block>((res, rej) => {
         const timer = setTimeout(() => { delete pending[h]; rej({ errcode: 1, errstr: "timeout" }); }, to * 1000);

@@ -86,6 +86,13 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
 - Сортировка дерева рассылки по `last_update` — отложена (валила регресс).
 - rpcService-сокеты (stale Session) — исторически отложено.
 - `chk-state1`: `tx_count` состояния не растёт (ячейка состояния читается детачнутой).
+- [ ] **Перевести `BlockMetaFull`/`getMetaFull` на новый алгоритм (комитет из prev-сертификата).**
+  Ключ/вход меты — `(prev_block->getHash(), round)`, а не `(state_root, round)`.
+  Комитет выбирать детерминированно из `prev_block->node_validators` с фильтром
+  текущих eligible и детерминированным fallback, без хеш-шаффла из enabled.
+  В проверке оффера/HB требовать `hb->head_block_cert == prev_block->getHash()`.
+  После реализации актуализировать пункт «Свежие архитектурные решения» про
+  `mark_activity`/комитет из состояния.
 
 ## Текущий консенсус (ветка `main`)
 

@@ -71,12 +71,17 @@ async function loadKeys() {
     }
 }
 const pending = {};
+const txSeenBlocks = {};
 let lastBlockTs = 0;
 let lastTxSubmitTs = 0;
 let firstTxTs = 0;
 let blocks = 0;
 let maxGapMs = 0;
 mtjs.tx_subscribe(node, (b) => {
+    for (const h of b.tx_hashes) {
+        if (!txSeenBlocks[h])
+            txSeenBlocks[h] = b;
+    }
     const now = Date.now();
     if (lastBlockTs) {
         const g = now - lastBlockTs;
@@ -95,6 +100,11 @@ mtjs.tx_subscribe(node, (b) => {
     }
 });
 function waitTx(h, toSec) {
+    if (txSeenBlocks[h]) {
+        const b = txSeenBlocks[h];
+        delete txSeenBlocks[h];
+        return Promise.resolve(b);
+    }
     return new Promise((res, rej) => {
         const timer = setTimeout(() => {
             delete pending[h];

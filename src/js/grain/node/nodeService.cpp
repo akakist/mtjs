@@ -212,8 +212,13 @@ bool Node::Service::AddTxREQ(const bcEvent::AddTxREQ *e)
         e->tx->sender_resolved = true;
         transaction_pool.insert_or_assign(hash, e->tx);
 
-        // Прямой push лидеру по его IP (не ждём GetTxREQ: нода может
-        // early-return'ить в GetTxREQ и не отдать свой пул).
+        // Local tx on the leader is an event for the short collection debounce.
+        if(getMetaFull()->leader().name==this_node_name)
+        {
+            auto &bt=l_blocks[prev_root_hash_Z()];
+            if(bt.hb_0.valid())
+                sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_TX_DEBOUNCE,NULL,NULL,0.5,this));
+        }
     }
     passEvent(new bcEvent::AddTxRSP(hash, err.has_value(), err ? *err : "transaction added to pool",
                                     poppedFrontRoute(e->route)));
@@ -292,16 +297,16 @@ bool Node::Service::on_alarm(const timerEvent::TickAlarm *e)
         ALARM_VALIDATE_BLOCK_END();
         return true;
     }
-    case timers::ALARM_OFFER_END:
-    {
-        MUTEX_INSPECTOR;
-        ALARM_OFFER_END();
-        return true;
-    }
     case timers::ALARM_BLOCK_START_END:
     {
         MUTEX_INSPECTOR;
         ALARM_BLOCK_START_END();
+        return true;
+    }
+    case timers::ALARM_TX_DEBOUNCE:
+    {
+        MUTEX_INSPECTOR;
+        ALARM_TX_DEBOUNCE();
         return true;
     }
     // ALARM_BLOCK_START_END больше не используется: сборку оффера
@@ -742,8 +747,6 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
             return BlockStartREQ(static_cast<const MsgData::BlockStartREQ *>(msg.get()), m->node_signer, m->route);
         case msgid::GetTxREQ:
             return GetTxREQ(static_cast<const MsgData::GetTxREQ *>(msg.get()), m->node_signer, m->route);
-        case msgid::PushOfferCERT:
-            return PushOfferCERT(static_cast<const MsgData::PushOfferCERT *>(msg.get()), m->node_signer, m->route);
         case msgid::PushOfferREQ:
             return PushOfferREQ(static_cast<const MsgData::PushOfferREQ *>(msg.get()), m->node_signer, m->route);
         case msgid::TxCollection:
@@ -807,8 +810,6 @@ bool Node::Service::NodeMsgRSP(const bcEvent::NodeMsgRSP *m)
 
     switch (id)
     {
-    case msgid::PushOfferRSP:
-        return PushOfferRSP(static_cast<const MsgData::PushOfferRSP *>(ee.get()), m->node_signer, m->route);
     case msgid::BlockStartRSP:
         return BlockStartRSP(static_cast<const MsgData::BlockStartRSP *>(ee.get()), m->node_signer, m->route);
     case msgid::GetTxRSP:
@@ -1333,20 +1334,8 @@ void Node::Service::calc_fee_rewards_nodes(b_params &b, const REF_getter<MsgData
     auto nn=cells::getAllNodesConst(root.get(), db_state.get());
     auto local_prev_block=prev_block;
     std::set<NODE_id> ns;
-    // Награды — подписантам серта оффера (его хеш зафиксирован в BlockInfo),
-    // но только тем, кто входит в комитет этого блока. Набор детерминирован.
-    std::set<NODE_id> pay;
-    if(b.offer_cert.valid())
-    {
-        for(auto& n: b.offer_cert->nodes)
-            if(b.meta->isMemberCommitte(n.first))
-                pay.insert(n.first);
-    }
-    if(pay.empty())
-    {
-        logNode("calc_fee_rewards: no paid signers in committee, fallback to committee");
-        pay=b.meta->committe_members;
-    }
+    // v2: PushOfferCERT removed.  Temporary policy: pay the current committee.
+    std::set<NODE_id> pay=b.meta->committe_members;
     if(local_prev_block.valid())
     {
         for(auto& z:pay)
@@ -1803,6 +1792,13 @@ void Node::Service::finalize_round(const REF_getter<MsgData::attachment_data>& a
     // ниже пересчитает все внутренние узлы по этим путям.
     {
         Rollback roll;
+        for(auto& id: att->deletes)
+        {
+            removeTreeChildByDbId(id, &roll, ba->blockInfo->heart_beat->block_timestamp);
+            bool have=false;
+            for(auto &x: local_deletes) if(x==id) { have=true; break; }
+            if(!have) local_deletes.push_back(id);
+        }
         for(auto& z: leaves)
         {
             THASH_id h;

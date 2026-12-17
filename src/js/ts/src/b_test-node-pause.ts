@@ -64,6 +64,7 @@ async function loadKeys(): Promise<void> {
 }
 
 const pending: { [h: string]: { resolve: (b: Block) => void; reject: (e: any) => void; timer: any } } = {};
+const txSeenBlocks: { [h: string]: Block } = {};
 let lastBlockTs = 0;
 let lastTxSubmitTs = 0;
 let firstTxTs = 0;
@@ -71,6 +72,7 @@ let blocks = 0;
 let maxGapMs = 0;
 
 mtjs.tx_subscribe(node, (b: Block) => {
+    for (const h of b.tx_hashes) { if (!txSeenBlocks[h]) txSeenBlocks[h] = b; }
     const now = Date.now();
     if (lastBlockTs) { const g = now - lastBlockTs; if (g > maxGapMs) maxGapMs = g; }
     lastBlockTs = now;
@@ -82,6 +84,7 @@ mtjs.tx_subscribe(node, (b: Block) => {
 });
 
 function waitTx(h: string, toSec: number): Promise<Block> {
+    if (txSeenBlocks[h]) { const b = txSeenBlocks[h]; delete txSeenBlocks[h]; return Promise.resolve(b); }
     return new Promise<Block>((res, rej) => {
         const timer = setTimeout(() => {
             delete pending[h];

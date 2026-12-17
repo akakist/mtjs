@@ -47,8 +47,13 @@ function errStr(e) {
     return String(e);
 }
 const pending = {};
+const txSeenBlocks = {};
 let lastBlock = null; // кэш последнего блока
 mtjs.tx_subscribe(node, (b) => {
+    for (const h of b.tx_hashes) {
+        if (!txSeenBlocks[h])
+            txSeenBlocks[h] = b;
+    }
     lastBlock = b; // сохраняем последний блок
     for (const h of b.tx_hashes) {
         const p = pending[h];
@@ -60,6 +65,11 @@ mtjs.tx_subscribe(node, (b) => {
     }
 });
 function waitTx(h, to) {
+    if (txSeenBlocks[h]) {
+        const b = txSeenBlocks[h];
+        delete txSeenBlocks[h];
+        return Promise.resolve(b);
+    }
     // если блок уже пришёл (lastBlock) и содержит tx — resolve сразу
     if (lastBlock && lastBlock.tx_hashes.indexOf(h) >= 0) {
         return Promise.resolve(lastBlock);

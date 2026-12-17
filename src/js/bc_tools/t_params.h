@@ -19,7 +19,6 @@ struct b_params
     REF_getter<MsgData::HeartBeatREQ> hb = nullptr;
     REF_getter<MsgData::attachment_data> att_data = nullptr;
     // Серт оффера, зафиксированный в BlockInfo (источник наград)
-    REF_getter<MsgData::PushOfferCERT> offer_cert = nullptr;
     i128 node_rewards;
     REF_getter<BlockMetaFull> meta = nullptr;
     FeesSnapshot fees;

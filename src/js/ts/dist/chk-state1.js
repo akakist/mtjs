@@ -38,8 +38,13 @@ function errStr(e) {
         ? "errcode=" + e.errcode + " errstr=" + e.errstr : String(e);
 }
 const pending = {};
+const txSeenBlocks = {};
 const recentBlocks = {};
 mtjs.tx_subscribe(node, (b) => {
+    for (const h of b.tx_hashes) {
+        if (!txSeenBlocks[h])
+            txSeenBlocks[h] = b;
+    }
     for (const h of b.tx_hashes) {
         recentBlocks[h] = b;
         const p = pending[h];
@@ -54,6 +59,11 @@ mtjs.tx_subscribe(node, (b) => {
         delete recentBlocks[ks[0]];
 });
 function waitTx(h, to) {
+    if (txSeenBlocks[h]) {
+        const b = txSeenBlocks[h];
+        delete txSeenBlocks[h];
+        return Promise.resolve(b);
+    }
     if (recentBlocks[h]) {
         const b = recentBlocks[h];
         delete recentBlocks[h];

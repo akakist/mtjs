@@ -48,6 +48,10 @@ namespace MsgData
         std::map<NODE_id,int64_t> rewards;
         std::vector<THASH_id> tx_hashes;
         std::map<std::string,std::string> diffs;
+        // Tree granules removed by deterministic pruning (compact/GC).  They
+        // are not diffs, but non-committee nodes must replay them to get the
+        // same state root.
+        std::vector<std::string> deletes;
 
         static Base* construct() { return new attachment_data(); }
 
@@ -56,7 +60,7 @@ namespace MsgData
             MUTEX_INSPECTOR;
             Base::pack(b);
             b<<fees<<rewards<<blockRoot;
-            b<<tx_hashes<<diffs;
+            b<<tx_hashes<<diffs<<deletes;
 
         }
         void unpack(inBuffer& b) final
@@ -64,7 +68,7 @@ namespace MsgData
             MUTEX_INSPECTOR;
             Base::unpack(b);
             b>>fees>>rewards>>blockRoot;
-            b>>tx_hashes>>diffs;
+            b>>tx_hashes>>diffs>>deletes;
         }
 
         void update(Blake2bHasher &h) const
@@ -89,6 +93,8 @@ namespace MsgData
                 h.update(t.first);
                 h.update(t.second);
             }
+            for(auto& z:deletes)
+                h.update(z);
 
         }
     };

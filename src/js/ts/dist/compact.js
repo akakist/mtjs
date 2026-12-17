@@ -48,7 +48,12 @@ async function loadKeys() {
 }
 const rootAddr = mtjs.addr_from_name("root");
 const pending = {};
+const txSeenBlocks = {};
 mtjs.tx_subscribe(node, (b) => {
+    for (const h of b.tx_hashes) {
+        if (!txSeenBlocks[h])
+            txSeenBlocks[h] = b;
+    }
     for (const h of b.tx_hashes) {
         const p = pending[h];
         if (p) {
@@ -59,6 +64,11 @@ mtjs.tx_subscribe(node, (b) => {
     }
 });
 function waitTx(h, to) {
+    if (txSeenBlocks[h]) {
+        const b = txSeenBlocks[h];
+        delete txSeenBlocks[h];
+        return Promise.resolve(b);
+    }
     return new Promise((res, rej) => {
         const timer = setTimeout(() => { delete pending[h]; rej({ errcode: 1, errstr: "timeout: " + h }); }, to * 1000);
         pending[h] = { resolve: res, reject: rej, timer };

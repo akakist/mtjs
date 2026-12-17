@@ -42,8 +42,11 @@ bool Node::Service::GetTxREQ(const MsgData::GetTxREQ *r, const NODE_id &src_node
     data_cache_add(r->hb->getHash(), r->hb.get());
 
     REF_getter<MsgData::GetTxRSP> tt=new MsgData::GetTxRSP();
+    tt->hb_hash=r->hb->getHash();
     for(auto& z: transaction_pool)
         tt->trs.push_back(z.second);
+    // Respond even when empty: the leader uses these answers as a liveness
+    // collection set for the current HB.
     pass_NodeMsgRSP(tt.get(), route);
     return true;
 }
@@ -52,7 +55,6 @@ bool Node::Service::GetTxRSP(const MsgData::GetTxRSP *r, const NODE_id &src_node
 {
     XTRY;
     MUTEX_INSPECTOR;
-
     for (auto &z : r->trs)
     {
         THASH_id h = z->getHash();
@@ -66,7 +68,19 @@ bool Node::Service::GetTxRSP(const MsgData::GetTxRSP *r, const NODE_id &src_node
         }
         transaction_pool.insert({h, z});
     }
-    sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_BLOCK_START_END,NULL,NULL, 0.02,this));
+    if(!r->hb_hash.container.empty())
+        hb_blocks[r->hb_hash].tx_responded.insert(src_node);
+
+    // Reset the post-consensus mini-debounce on every answer for the current
+    // HB, including empty answers.  GetTxREQ stops at quorum, so this cannot
+    // be starved by the periodic request loop.
+    auto mf=getMetaFull();
+    if(mf->leader().name==this_node_name && !r->hb_hash.container.empty())
+    {
+        auto &bt=l_blocks[prev_root_hash_Z()];
+        if(bt.hb_0.valid() && bt.hb_0->getHash()==r->hb_hash)
+            sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_TX_DEBOUNCE,NULL,NULL,0.5,this));
+    }
     
     XPASS;
     return true;
@@ -76,6 +90,8 @@ void Node::Service::ALARM_BLOCK_START_END()
 {
     MUTEX_INSPECTOR;
     auto mf=getMetaFull();
+    if(mf->leader().name!=this_node_name)
+        return;
     auto &bt=l_blocks[prev_root_hash_Z()];
     if(bt.pushOfferREQ.valid())
         return;
@@ -165,12 +181,17 @@ void Node::Service::TIMER_BLOCK_START()
             bt.hb_0=new MsgData::HeartBeatREQ(prev_root_hash_Z(),epoch_current(),iUtils->getNow(),mf->round,this_node_name, bh);
         }
         auto hb_hash=bt.hb_0->getHash();
+        // The leader itself is one known tx source for this HB.  The initial
+        // alarm is a post-consensus mini-debounce; every GetTxRSP resets it.
+        bool first_self=hb_blocks[hb_hash].tx_responded.insert(this_node_name).second;
+        if(first_self)
+            sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_TX_DEBOUNCE,NULL,NULL,0.5,this));
         if(!hb_blocks[hb_hash].head_cert_sent && prev_block.valid())
         {
             broadcast_MsgEvent_via_broadcaster(prev_block.get(),mf->tree_all_nodes);
             hb_blocks[hb_hash].head_cert_sent=true;
         }
-        if(!bt.pushOfferREQ.valid())
+        if(!bt.pushOfferREQ.valid() && !tx_quorum_reached(hb_hash))
         {
             REF_getter<MsgData::GetTxREQ> rq=new MsgData::GetTxREQ();
             rq->hb=bt.hb_0;
@@ -191,6 +212,38 @@ void Node::Service::TIMER_BLOCK_START()
     }
     return;
 }
+
+void Node::Service::ALARM_TX_DEBOUNCE()
+{
+    MUTEX_INSPECTOR;
+    auto mf=getMetaFull();
+    if(mf->leader().name!=this_node_name)
+        return;
+    auto &bt=l_blocks[prev_root_hash_Z()];
+    if(!bt.hb_0.valid() || !tx_quorum_reached(bt.hb_0->getHash()))
+        return;
+    ALARM_BLOCK_START_END();
+}
+
+bool Node::Service::tx_quorum_reached(const THASH_id& hb_hash)
+{
+    MUTEX_INSPECTOR;
+    auto it=hb_blocks.find(hb_hash);
+    if(it==hb_blocks.end())
+        return false;
+    auto mf=getMetaFull();
+    if(mf->full_stake_all<=0)
+        return false;
+    i128 stake=i128(0);
+    for(auto &n: it->second.tx_responded)
+    {
+        auto p=mf->prev_stakes.find(n);
+        if(p!=mf->prev_stakes.end())
+            stake+=p->second;
+    }
+    return stake*100 > i128(QUORUM)*mf->full_stake_all;
+}
+
 
 bool Node::Service::BlockStartRSP(const MsgData::BlockStartRSP* r, const NODE_id & src_node, const route_t& route)
 {

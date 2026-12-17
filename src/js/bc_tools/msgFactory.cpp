@@ -80,7 +80,6 @@ MsgFactory::MsgFactory()
     registerMsg(msgid::GetNodesREQ, MsgData::GetNodesREQ::construct);
     registerMsg(msgid::GetNodesRSP, MsgData::GetNodesRSP::construct);
     registerMsg(msgid::UnlockRoundREQ, MsgData::UnlockRoundREQ::construct);
-    // registerMsg(msgid::Round, MsgData::Round::construct);
     registerMsg(msgid::BlockInfo, MsgData::BlockInfo::construct);
     registerMsg(msgid::Integer, MsgData::Integer::construct);
     registerMsg(msgid::BlockStartREQ, MsgData::BlockStartREQ::construct);
@@ -88,8 +87,6 @@ MsgFactory::MsgFactory()
     registerMsg(msgid::BlockStartCERT, MsgData::BlockStartCERT::construct);
     registerMsg(msgid::PushOfferREQ, MsgData::PushOfferREQ::construct);
     registerMsg(msgid::TxCollection, MsgData::TxCollection::construct);
-    registerMsg(msgid::PushOfferRSP, MsgData::PushOfferRSP::construct);
-    registerMsg(msgid::PushOfferCERT, MsgData::PushOfferCERT::construct);
     registerMsg(msgid::AbortTarget, MsgData::AbortTarget::construct);
     registerMsg(msgid::AbortEvidence, MsgData::AbortEvidence::construct);
     registerMsg(msgid::AbortOffer, MsgData::AbortOffer::construct);

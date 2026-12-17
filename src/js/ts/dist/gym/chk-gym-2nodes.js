@@ -59,7 +59,12 @@ function errStr(e) {
     return String(e);
 }
 const pending = {};
+const txSeenBlocks = {};
 mtjs.tx_subscribe(node1, (b) => {
+    for (const h of b.tx_hashes) {
+        if (!txSeenBlocks[h])
+            txSeenBlocks[h] = b;
+    }
     for (const h of b.tx_hashes) {
         const p = pending[h];
         if (p) {
@@ -70,6 +75,11 @@ mtjs.tx_subscribe(node1, (b) => {
     }
 });
 function waitTx(h, to) {
+    if (txSeenBlocks[h]) {
+        const b = txSeenBlocks[h];
+        delete txSeenBlocks[h];
+        return Promise.resolve(b);
+    }
     return new Promise((res, rej) => {
         const timer = setTimeout(() => {
             delete pending[h];

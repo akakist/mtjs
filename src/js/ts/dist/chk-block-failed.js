@@ -5,6 +5,34 @@ function jstr(v) {
     return JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? Number(x) : x));
 }
 const node = "127.0.0.1:2301";
+const pending = {};
+const txSeenBlocks = {};
+mtjs.tx_subscribe(node, (b) => {
+    for (const h of b.tx_hashes) {
+        if (!txSeenBlocks[h])
+            txSeenBlocks[h] = b;
+        const p = pending[h];
+        if (p) {
+            delete pending[h];
+            clearTimeout(p.timer);
+            p.resolve(b);
+        }
+    }
+});
+function waitTx(h, to) {
+    if (txSeenBlocks[h]) {
+        const b = txSeenBlocks[h];
+        delete txSeenBlocks[h];
+        return Promise.resolve(b);
+    }
+    return new Promise((res, rej) => {
+        const timer = setTimeout(() => {
+            delete pending[h];
+            rej({ errcode: 1, errstr: "timed out (no block with tx " + h.slice(0, 8) + ")" });
+        }, to * 1000);
+        pending[h] = { resolve: res, reject: rej, timer };
+    });
+}
 // Ключ root берём из того же keys_test.json, с которым поднимали genesis.
 // Env-переменные (u_root_ed_sk/k_root_ed_pk) — только как fallback.
 const KEYS_PATH = std.getenv("MTJS_KEYS_PATH") || "keys_test.json";
@@ -36,7 +64,7 @@ async function main() {
         console.log("rejected before block");
         return;
     }
-    const block = await mtjs.tx_wait_block(node, rsp.tx_hash, 10);
+    const block = await waitTx(rsp.tx_hash, 10);
     console.log("status:", block.status(rsp.tx_hash));
     console.log("errstr:", block.errstr(rsp.tx_hash));
     console.log("emits:", jstr(block.emits(rsp.tx_hash)));

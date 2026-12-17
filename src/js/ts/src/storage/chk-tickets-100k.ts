@@ -52,11 +52,13 @@ function errStr(e: any): string {
 }
 
 const pending: { [h: string]: { resolve: (b: Block) => void; reject: (e: any) => void; timer: any } } = {};
+const txSeenBlocks: { [h: string]: Block } = {};
 const inFlight = new Set<string>();
 
 for (let i = 0; i < NODES; i++) {
     const na = nodeAddr(i);
     mtjs.tx_subscribe(na, (b: Block) => {
+    for (const h of b.tx_hashes) { if (!txSeenBlocks[h]) txSeenBlocks[h] = b; }
         for (const h of b.tx_hashes) {
             if (inFlight.has(h)) inFlight.delete(h);
             const p = pending[h];
@@ -66,6 +68,7 @@ for (let i = 0; i < NODES; i++) {
 }
 
 function waitTx(h: string, to: number): Promise<Block> {
+    if (txSeenBlocks[h]) { const b = txSeenBlocks[h]; delete txSeenBlocks[h]; return Promise.resolve(b); }
     return new Promise<Block>((res, rej) => {
         const timer = setTimeout(() => { delete pending[h]; rej({errcode:1,errstr:"timeout"}); }, to*1000);
         pending[h] = { resolve: res, reject: rej, timer };

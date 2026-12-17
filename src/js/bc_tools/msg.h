@@ -86,8 +86,6 @@ namespace msgid
         Integer=51,
         BlockStartREQ,BlockStartRSP,BlockStartCERT,
         PushOfferREQ,
-        PushOfferRSP,
-        PushOfferCERT,
         TxCollection,
         NodeSet,
         SlashEvidence,

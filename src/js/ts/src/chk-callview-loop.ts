@@ -7,6 +7,26 @@ function jstr(v: any): string {
 }
 
 const node = "127.0.0.1:2301";
+
+const pending: { [h: string]: { resolve: (b: Block) => void; reject: (e: any) => void; timer: any } } = {};
+const txSeenBlocks: { [h: string]: Block } = {};
+mtjs.tx_subscribe(node, (b: Block) => {
+    for (const h of b.tx_hashes) {
+        if (!txSeenBlocks[h]) txSeenBlocks[h] = b;
+        const p = pending[h];
+        if (p) { delete pending[h]; clearTimeout(p.timer); p.resolve(b); }
+    }
+});
+function waitTx(h: string, to: number): Promise<Block> {
+    if (txSeenBlocks[h]) { const b = txSeenBlocks[h]; delete txSeenBlocks[h]; return Promise.resolve(b); }
+    return new Promise<Block>((res, rej) => {
+        const timer = setTimeout(() => {
+            delete pending[h];
+            rej({ errcode: 1, errstr: "timed out (no block with tx " + h.slice(0, 8) + ")" });
+        }, to * 1000);
+        pending[h] = { resolve: res, reject: rej, timer };
+    });
+}
 const INTERRUPT_SRC_PATH = "/home/bsr/mtjs/src/js/tsi/dist/contracts/interrupt.js";
 const KEYS_PATH = std.getenv("MTJS_KEYS_PATH") || "keys_test.json";
 
@@ -43,7 +63,7 @@ async function ensureContract(name: string, srcPath: string) {
                   nonce, value: 0, gasLimit: 100000, priority: 0, sender: rootAddr, key_id: 0 };
     const rsp = await mtjs.tx_submit(node, 1, jstr(req), rootSk, nonce, () => {});
     if (rsp.err) throw new Error(method + ": " + rsp.err_str);
-    await mtjs.tx_wait_block(node, rsp.tx_hash, 10);
+    await waitTx(rsp.tx_hash, 10);
     const c2 = await mtjs.get_contract(node, name, 3);
     if (!c2.found) throw new Error(method + " failed: contract not found after tx");
 }

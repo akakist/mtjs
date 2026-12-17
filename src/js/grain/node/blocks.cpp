@@ -39,6 +39,39 @@ bool subblock_take_stake(const REF_getter<BlockMetaFull>& mf, const NODE_id& n, 
 }
 
 
+bool Node::Service::removeTreeChildByDbId(const std::string& dbid, Rollback* roll, TIME_mks block_ts)
+{
+    MUTEX_INSPECTOR;
+    if(dbid.empty())
+        return false;
+    std::vector<std::string> path;
+    if(dbid.size()==32)
+    {
+        path.emplace_back(dbid,0,1);
+        path.emplace_back(dbid,1,1);
+        path.emplace_back(dbid,2,1);
+        path.emplace_back(dbid,3,1);
+        path.emplace_back(dbid,4,28);
+    }
+    else if(dbid.size()<=4)
+    {
+        for(char c: dbid)
+            path.emplace_back(1,c);
+    }
+    else
+        return false;
+    auto node=cells::getByPathNoCreate(root.get(), db_state.get(), path, true, roll, block_ts);
+    if(!node.valid())
+        return false;
+    auto *p=node->parent;
+    if(!p)
+        return false;
+    bool removed=p->children_hashes.erase(node->m_id)>0;
+    p->children_ptrs.erase(node->m_id);
+    p->markDirty(block_ts);
+    return removed;
+}
+
 void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
 {
     MUTEX_INSPECTOR;
@@ -148,6 +181,17 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
         }
     }
 
+    // Compact/GC deletions are not diffs: replay them before applying leaves,
+    // so the tree matches the committee state root.  A later diff may recreate
+    // the same path; that is why deletions go first.
+    for(auto& id: att_data->deletes)
+    {
+        removeTreeChildByDbId(id, &roll, b->heart_beat->block_timestamp);
+        bool have=false;
+        for(auto &x: local_deletes) if(x==id) { have=true; break; }
+        if(!have) local_deletes.push_back(id);
+    }
+
     // keyId берём до применения диффов: ключ, которым подписываем голос,
     // должен быть найден в базовом состоянии (ротация в этом блоке не должна
     // менять версию, которой мы голосуем).
@@ -167,8 +211,8 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
 
     if(new_root_hash!=b->new_root_hash1)
     {
-        logNode("apply_diffs: root mismatch new=%s expected=%s diffs=%zu -> reload tree",
-                new_root_hash.str().c_str(), b->new_root_hash1.str().c_str(), att_data->diffs.size());
+        logNode("apply_diffs: root mismatch new=%s expected=%s diffs=%zu deletes=%zu -> reload tree",
+                new_root_hash.str().c_str(), b->new_root_hash1.str().c_str(), att_data->diffs.size(), att_data->deletes.size());
         // Дерево уже изменено применёнными диффами — сразу возвращаем его к
         // закоммиченному состоянию, иначе следующие раунды работают на грязном.
         db_to_save_Z.cells.clear();
