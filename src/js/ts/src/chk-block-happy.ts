@@ -33,14 +33,18 @@ const KEYS_PATH = std.getenv("MTJS_KEYS_PATH") || "keys_test.json";
 let sk = "";
 let pk = "";
 async function loadKeys() {
+    // keys_test.json is the source of truth for this cluster.  Legacy
+    // u_root_ed_sk/k_root_ed_* env vars may point to an older genesis and are
+    // only a fallback when the file is unavailable.
+    try {
+        const keys = JSON.parse(await mtjs.fs.readFile(KEYS_PATH));
+        const r = keys.users?.root?.keys?.[0];
+        if (r?.sk) { sk = r.sk; pk = r.pk || ""; return; }
+    } catch (_) {}
     sk = std.getenv("u_root_ed_sk") || std.getenv("k_root_ed_sk") || "";
     pk = std.getenv("k_root_ed_pk") || "";
     if (sk && pk) return;
-    const keys = JSON.parse(await mtjs.fs.readFile(KEYS_PATH));
-    const r = keys.users?.root?.keys?.[0];
-    if (!r?.sk) throw new Error(KEYS_PATH + ": no users.root.keys[0].sk");
-    sk = r.sk;
-    pk = r.pk || "";
+    throw new Error(KEYS_PATH + ": no users.root.keys[0].sk/pk and no root env keys");
 }
 
 async function main() {

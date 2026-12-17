@@ -248,6 +248,9 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
 - **Тесты с weak-проверками** (block-get/happy/failed/timeout, t9/t15) теперь
   считают fail и возвращают ненулевой exit; `chk-state` удалён, его schema
   checks перенесены в `chk-state1`.
+- Старые `u_root_ed_sk`/`k_root_ed_sk`/`k_root_ed_pk` из `.profile` не должны
+  влиять на тесты: `pipeline.sh` их сбрасывает, а block-тесты читают
+  `keys_test.json` в приоритете (env — только fallback).
 
 ## Что делает пользователь сам (агенту не брать на себя)
 

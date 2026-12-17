@@ -109,7 +109,7 @@ case "$SUITE" in
 esac
 
 # Тестовые хуки не должны случайно протекать в обычные прогоны.
-unset byzantine_double_offer double_sign MTJS_GENESIS_PATH
+unset byzantine_double_offer double_sign MTJS_GENESIS_PATH u_root_ed_sk k_root_ed_sk k_root_ed_pk
 
 CLUSTER_PID=""
 CLUSTER_PGID=""
