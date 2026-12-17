@@ -67,11 +67,20 @@ bool Node::Service::PushOfferREQ(const MsgData::PushOfferREQ *r, const NODE_id &
     if(mf->isMemberCommitte(this_node_name))
     {
         if(r->txs_hash.container.empty())
-            throw CommonError("if(r->txs_hash.container.empty())");
+        {
+            logNode("PushOfferREQ: empty txs_hash -> wait for TxCollection");
+            return true;
+        }
         if(!data_cache_get(r->txs_hash).valid())
-            throw CommonError("if(!data_cache_get(r->txs_hash).valid())");
-        // if(r->txs_hash.container.empty())
-            process_offer(r, r->hb);
+        {
+            // Network may deliver the offer before its TxCollection.  Keep
+            // bt.pushOfferREQ; TxCollectionREQ will call process_offer when
+            // the collection arrives.
+            logNode("PushOfferREQ: tx collection %s not cached yet -> wait",
+                    r->txs_hash.str().c_str());
+            return true;
+        }
+        process_offer(r, r->hb);
         // else
         //     logNode("PushOfferREQ: tx collection %s not cached yet -> wait",
         //             r->txs_hash.str().c_str());

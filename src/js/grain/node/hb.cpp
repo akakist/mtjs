@@ -2,6 +2,31 @@
 #include "nodeService.h"
 #include "tools_mt.h"
 #include "s_ed.h"
+#include <cctype>
+#include <algorithm>
+
+
+bool Node::Service::byzantine_env(const char* name) const
+{
+    const char* v=getenv(name);
+    if(!v || !*v)
+        return false;
+    std::string s(v);
+    size_t start=0;
+    while(start<=s.size())
+    {
+        size_t end=s.find(',',start);
+        std::string tok=s.substr(start, end==std::string::npos ? std::string::npos : end-start);
+        while(!tok.empty() && std::isspace((unsigned char)tok.front())) tok.erase(0,1);
+        while(!tok.empty() && std::isspace((unsigned char)tok.back())) tok.pop_back();
+        if(!tok.empty() && tok==this_node_name.container)
+            return true;
+        if(end==std::string::npos)
+            break;
+        start=end+1;
+    }
+    return false;
+}
 
 
 bool Node::Service::BlockStartCERT(const MsgData::BlockStartCERT *r, const NODE_id &src_node, const route_t &route)
@@ -101,6 +126,95 @@ void Node::Service::ALARM_BLOCK_START_END()
     {
         logNode("ALARM_BLOCK_START_END: no hb");
         return;
+    }
+
+    // Byzantine test hook: a leader splits its signed offer into two
+    // conflicting candidates for the same base/epoch.  Both offers are signed
+    // by the leader; half of the validators get each one.  This is a test-only
+    // behavior gated by byzantine_double_offer=<node>.
+    if(byzantine_env("byzantine_double_offer"))
+    {
+        {
+            REF_getter<MsgData::TxCollection> txA=new MsgData::TxCollection;
+            txA->txs=collectTx();
+            std::vector<NodeElement> groupA, groupB, commOthers, nonOthers;
+            bool leaderFound=false;
+            for(auto &n: mf->vne)
+            {
+                if(n.name==this_node_name)
+                {
+                    groupA.push_back(n);
+                    leaderFound=true;
+                }
+                else if(mf->committe_members.count(n.name))
+                    commOthers.push_back(n);
+                else
+                    nonOthers.push_back(n);
+            }
+            for(size_t i=0;i<commOthers.size();++i)
+                (i%2==0 ? groupB : groupA).push_back(commOthers[i]);
+            for(size_t i=0;i<nonOthers.size();++i)
+                (i%2==0 ? groupA : groupB).push_back(nonOthers[i]);
+            bool groupBHasCommittee=false;
+            for(auto &n: groupB)
+                if(mf->committe_members.count(n.name))
+                    groupBHasCommittee=true;
+
+            auto ekid=my_ed_key_id();
+            if(leaderFound && !groupB.empty() && groupBHasCommittee && ekid)
+            {
+                REF_getter<MsgData::TxCollection> txB=new MsgData::TxCollection;
+                // A second signed offer must differ even when the tx pool is
+                // empty.  A Byzantine leader may legitimately equivocate on
+                // the slot descriptor itself; timestamp+1 keeps base/epoch
+                // identical while producing a distinct signed HB/offer.
+                REF_getter<MsgData::HeartBeatREQ> hbB=new MsgData::HeartBeatREQ(
+                        bt.hb_0->prev_root_hash_1, bt.hb_0->new_epoch,
+                        TIME_mks{bt.hb_0->block_timestamp.v + 1},
+                        bt.hb_0->round, bt.hb_0->leader, bt.hb_0->head_block_cert);
+                data_cache_add(txA->getHash(),txA.get());
+                data_cache_add(txB->getHash(),txB.get());
+                data_cache_add(hbB->getHash(),hbB.get());
+
+                REF_getter<MsgData::PushOfferREQ> offerA=new MsgData::PushOfferREQ;
+                offerA->hb=bt.hb_0;
+                offerA->leader=this_node_name;
+                offerA->txs_hash=txA->getHash();
+                offerA->leader_ed_key_id=*ekid;
+                offerA->leader_sig=sign_ed(my_sk_ed, offerA->getSignHash().container);
+
+                REF_getter<MsgData::PushOfferREQ> offerB=new MsgData::PushOfferREQ;
+                offerB->hb=hbB;
+                offerB->leader=this_node_name;
+                offerB->txs_hash=txB->getHash();
+                offerB->leader_ed_key_id=*ekid;
+                offerB->leader_sig=sign_ed(my_sk_ed, offerB->getSignHash().container);
+
+                data_cache_add(offerA->getHash(),offerA.get());
+                data_cache_add(offerB->getHash(),offerB.get());
+
+                // Every validator needs both collections when it gets its
+                // candidate; both are content-addressed and harmless.
+                broadcast_MsgEvent_via_broadcaster(txA.get(),mf->tree_all_nodes);
+                broadcast_MsgEvent_via_broadcaster(txB.get(),mf->tree_all_nodes);
+
+                bt.pushOfferREQ=offerA;
+                TreeNode treeA=buildTree(groupA);
+                TreeNode treeB=buildTree(groupB);
+                broadcast_MsgEvent_via_broadcaster(offerA.get(),treeA);
+                broadcast_MsgEvent_via_broadcaster(offerB.get(),treeB);
+                logNode("byzantine_double_offer: A=%zu B=%zu commA=%zu commB=%zu txA=%zu",
+                        groupA.size(),groupB.size(),
+                        (size_t)std::count_if(groupA.begin(),groupA.end(),[&](const NodeElement& n){return mf->committe_members.count(n.name)>0;}),
+                        (size_t)std::count_if(groupB.begin(),groupB.end(),[&](const NodeElement& n){return mf->committe_members.count(n.name)>0;}),
+                        txA->txs.size());
+                if(mf->isMemberCommitte(this_node_name))
+                    process_offer(offerA,bt.hb_0);
+                return;
+            }
+            logNode("byzantine_double_offer: cannot split (leader=%d groupB=%zu commB=%d key=%d)",
+                    (int)leaderFound,(size_t)groupB.size(),(int)groupBHasCommittee,(int)(bool)ekid);
+        }
     }
 
     REF_getter<MsgData::TxCollection> txcoll=new MsgData::TxCollection;

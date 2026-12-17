@@ -208,6 +208,7 @@ namespace Node
             bool blockStart_replied=false;
             bool pushOffer_replied=false;
             bool diff_applied = false;
+            THASH_id diff_applied_hash;
             
         };
         _db_to_save db_to_save_Z;
@@ -216,6 +217,7 @@ namespace Node
         void ALARM_BLOCK_START_END();
         void ALARM_TX_DEBOUNCE();
         bool tx_quorum_reached(const THASH_id& hb_hash);
+        bool byzantine_env(const char* name) const;
 
         // ── v2 abort by complete no-quorum proof ────────────────────────────
         struct abort_state_t
@@ -233,6 +235,7 @@ namespace Node
         // durable vote journal; it prevents signing a second blockInfo even if
         // l_blocks is cleared by a late commit.
         std::map<int64_t, THASH_id> my_block_votes;
+        std::set<int64_t> byzantine_double_signed;
         bool has_current_block_votes();
         bool block_vote_begin(int64_t epoch, const REF_getter<MsgData::BlockInfo>& bi);
         bool abort_target_begin(int64_t epoch, const REF_getter<MsgData::AbortTarget>& target);

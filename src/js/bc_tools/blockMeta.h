@@ -17,8 +17,12 @@ struct BlockMetaFull: public Refcountable
     i128 getPrevStake(const NODE_id& n) const
     {
         auto it=prev_stakes.find(n);
+        // A validator that was slashed in the just-committed block is no
+        // longer in prev_stakes, but late block votes/certificates for that
+        // same epoch can still arrive.  They contribute zero stake instead of
+        // throwing out of the event loop.
         if(it==prev_stakes.end())
-            throw CommonError("if(it==prev_stakes.end())");
+            return i128(0);
         return it->second;
     }
     i128 fullStakeAll() const

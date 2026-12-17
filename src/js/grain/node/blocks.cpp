@@ -652,6 +652,36 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
         }
     }
 
+    // Byzantine test hook: on seeing the other candidate for the same chain
+    // position, sign it too and broadcast the conflicting vote.  This bypasses
+    // the durable own-vote fence on purpose and is enabled only by
+    // double_sign=<node>.
+    if(byzantine_env("double_sign")
+       && r->node_validator != this_node_name
+       && r->blockInfo->prev_root == prev_root_hash_Z()
+       && r->blockInfo->heart_beat->new_epoch == epoch_current())
+    {
+        const int64_t ep=r->blockInfo->heart_beat->new_epoch;
+        auto mv=my_block_votes.find(ep);
+        if(mv!=my_block_votes.end() && mv->second != r->blockInfo->getHash()
+           && byzantine_double_signed.insert(ep).second)
+        {
+            auto kid=my_bls_key_id();
+            if(kid)
+            {
+                REF_getter<MsgData::ValidateBlockRSP> d=new MsgData::ValidateBlockRSP;
+                d->blockInfo=r->blockInfo;
+                d->node_validator=this_node_name;
+                d->key_id=*kid;
+                d->sign(my_sk_bls);
+                broadcast_MsgEvent_via_broadcaster(d.get(),mf->tree_all_nodes);
+                logNode("byzantine_double_sign: node=%s epoch=%lld first=%s second=%s",
+                        this_node_name.container.c_str(),(long long)ep,
+                        mv->second.str().c_str(),r->blockInfo->getHash().str().c_str());
+            }
+        }
+    }
+
 #ifdef DEBUG
     {
         size_t hashes=bt.m_ValidateBlockCERT.size(), votes=0;
@@ -711,11 +741,40 @@ void Node::Service::ALARM_VALIDATE_BLOCK_END()
 
     DBG(logNode("ALARM_VALIDATE_BLOCK_END: quorum_committe %d",quorum_committe));
     DBG(logNode("ALARM_VALIDATE_BLOCK_END: quorum_all %d",quorum_all));
-    if(quorum_committe && !mf->isMemberCommitte(this_node_name) && !bt.diff_applied ) 
+    if(!mf->isMemberCommitte(this_node_name) && !bt.diff_applied)
     {
-        bt.diff_applied=true;
-        apply_diffs(bt.m_ValidateBlockCERT[winner_com]->blockInfo);
-        DBG(logNode("apply_diffs"));
+        // Every validator must be able to cast a block vote, including when
+        // the committee itself is split and can never form quorum_committe.
+        // A non-committee node validates the attachment of the offer it
+        // actually received; fall back to the best committee candidate only
+        // when it has no active offer of its own.
+        REF_getter<MsgData::BlockInfo> cand;
+        if(bt.pushOfferREQ.valid())
+        {
+            const auto oh=bt.pushOfferREQ->getHash();
+            for(auto& z: bt.m_ValidateBlockCERT)
+            {
+                auto &bi=z.second->blockInfo;
+                if(!bi.valid() || !bi->heart_beat.valid())
+                    continue;
+                if(bi->offer_hash != oh
+                   || bi->prev_root != prev_root_hash_Z()
+                   || bi->heart_beat->new_epoch != epoch_current())
+                    continue;
+                cand=bi;
+                break;
+            }
+        }
+        if(!cand.valid() && quorum_committe && winner_com.container.size()
+           && bt.m_ValidateBlockCERT.count(winner_com))
+            cand=bt.m_ValidateBlockCERT[winner_com]->blockInfo;
+        if(cand.valid())
+        {
+            bt.diff_applied=true;
+            bt.diff_applied_hash=cand->getHash();
+            apply_diffs(cand);
+            DBG(logNode("apply_diffs"));
+        }
     }
     // winner_com пустой = ни один голосующий не признан членом комитета ПО НАШЕМУ
     // состоянию. Это нормально, когда мы отстали (наш комитет другой), и вилкой
@@ -761,7 +820,32 @@ void Node::Service::commit_block_cert_if_current(const REF_getter<MsgData::Valid
         return;
     auto &bt=l_blocks[prev_root_hash_Z()];
     if(bt.processed || bt.diff_applied)
+    {
+        // A split can make a non-committee validator apply the losing
+        // candidate first.  If a different candidate's certificate wins,
+        // roll back the pending batch to the base and apply the winner
+        // before committing; otherwise commitFinalBlock would refuse the
+        // batch because its root belongs to the losing block.
+        auto mf=getMetaFull();
+        if(!mf->isMemberCommitte(this_node_name) && bt.diff_applied
+           && bt.diff_applied_hash.container.size()
+           && bt.diff_applied_hash != cert->blockInfo->getHash())
+        {
+            logNode("commit: switch applied block %s -> cert %s",
+                    bt.diff_applied_hash.str().c_str(),
+                    cert->blockInfo->getHash().str().c_str());
+            root=getRoot(db_state.get(), prev_block);
+            db_to_save_Z.clear();
+            local_deletes.clear();
+            bt.diff_applied=false;
+            bt.diff_applied_hash=THASH_id();
+            bt.pushOfferREQ=nullptr;
+            apply_diffs(cert->blockInfo);
+            bt.diff_applied=true;
+            bt.diff_applied_hash=cert->blockInfo->getHash();
+        }
         commitFinalBlock(cert, att);
+    }
     else
         finalize_round(att, cert);
 }
@@ -852,7 +936,11 @@ void Node::Service::ALARM_SYNC_REQUIRED()
     head_certs.clear();
     if(best<0)
         return;
-    if(best <= (int64_t)epoch_current())
+    // With prev_block unset epoch_current() is 0, so a node that missed the
+    // very first block would see head epoch 0 == ours 0 and never sync.  Only
+    // apply the "head not ahead" shortcut when we already have a previous
+    // certificate to base the comparison on.
+    if(prev_block.valid() && best <= (int64_t)epoch_current())
         return;
     auto pick=cand[rand()%cand.size()];
     logNode("ALARM_SYNC_REQUIRED: head epoch=%lld > ours=%lld", (long long)best, (long long)epoch_current());

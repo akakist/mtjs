@@ -201,6 +201,11 @@ REF_getter<MsgData::ValidateBlockCERT> Node::Service::make_abort_block_cert(
     lc->blockInfo=bi;
     lc->abort_cert=cert;
     lc->node_validators=cert->nodes;
+    // This field is not used for abort-block verification (verify_block_cert
+    // sees abort_cert), but ValidateBlockCERT::getBuffer() serializes it and
+    // AggregateSignature refuses an empty value.  Reuse the target certificate
+    // aggregate so the abort block can be persisted as ...last_block....
+    lc->agg_sig=cert->agg_sig;
     return lc;
 }
 
