@@ -243,6 +243,8 @@ is accepted. Different targets at one height are a fork.
   full split all-signed abort, 50% committee, delayed Byzantine vote,
   block-cert priority, stale abort, multiple abort targets, restart vote cache,
   sync of an abort target.
+- Round recovery after node outages/partitions is not implemented. Requirements
+  and the test matrix are in [docs/grain/recovery.md](docs/grain/recovery.md).
 - Observed regression issue: `chk-resurrect.js` can reach a block whose
   `apply_diffs` root differs on non-committee nodes and then stall; this
   appears to be the pre-existing contract/diff state issue, not a consensus

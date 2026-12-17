@@ -105,7 +105,7 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
 
 ## Текущий консенсус (ветка `main`)
 
-Полное описание — в `CONSENSUS.md`. Ключевые инварианты:
+Полное описание — в `CONSENSUS-V2.md`; базовые детали (ключи/PoP, storage, catch-up) — в `CONSENSUS.md`. Ключевые инварианты:
 
 - **Исполнение — чистая функция** от (состояние на `prev_root`, оффер, `hb`):
   `db_to_save_Z` чистится перед исполнением, дерево сверяется свёрткой с `prev_root`

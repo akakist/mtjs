@@ -1,3 +1,5 @@
+> **LEGACY.** Old project README; current README: [README.md](../../README.md).
+
 
 # MTJS JS Runtime
 
@@ -98,5 +100,5 @@ See [DOCS.md](DOCS.md) for the index:
   — the business case: trust as a cost, what an honest business gains;
 - [GRAIN-inet-en.md](GRAIN-inet-en.md), [GRAIN-inet-ru.md](GRAIN-inet-ru.md)
   — light nodes and granules;
-- [CONSENSUS.md](CONSENSUS.md) — the protocol;
+- [CONSENSUS.md](../../CONSENSUS.md) — the protocol;
 - [AGENTS.md](AGENTS.md) — build, tests, conventions and the rules of work.

@@ -127,10 +127,12 @@ Architecture and implementation details may evolve as the protocol matures.
 
 Технические описания:
 
-- [Консенсус и хранение](docs/consensus.md) — стадии блока, живость (alive-сет), лидер, кворумы, Merkle-дерево.
-- [Лайт-нода](docs/light-node.md) — трустлесс, режимы, запросы по хэшам, вложенность гранул.
-- [Разработка контрактов](docs/contracts-dev.md) — registerMethod/view/query, окружение JS, vscode + d.ts.
-- [Скрипты и HTTP](docs/scripts.md) — клиент mtjs, chunked, стриминг блоков/эмитов.
+- [Консенсус v2](CONSENSUS-V2.md) — leader-signed offer, `ValidateBlockCERT`, abort по no-quorum proof.
+- [Базовые детали протокола](CONSENSUS.md) — ключи/PoP, сертификаты, storage, catch-up; старый flow в нём помечен как legacy.
+- [Лайт-нода](docs/grain/light-node.md) — трустлесс, режимы, запросы по хэшам, вложенность гранул.
+- [Разработка контрактов](docs/grain/contracts-dev.md) — registerMethod/view/query, окружение JS, vscode + d.ts.
+- [Скрипты и HTTP](docs/grain/scripts.md) — клиент mtjs, chunked, стриминг блоков/эмитов.
+- [Testnet на реальных нодах](docs/grain/testnet.md) — домашние ноды через VPS SSH-туннели.
 
 ## 📄 License
 

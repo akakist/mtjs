@@ -1,3 +1,5 @@
+> **LEGACY.** This describes the old ping/BlockDiffValidate/BlockAccepted flow. Current consensus: [CONSENSUS-V2.md](../../CONSENSUS-V2.md).
+
 # Консенсус и хранение GRAIN
 
 GRAIN — детерминированный конечный автомат. Всё состояние сети — одно гранулированное Merkle-дерево.

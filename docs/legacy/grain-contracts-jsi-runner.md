@@ -1,3 +1,5 @@
+> **LEGACY.** This is the old off-chain JSI/`test_runner` guide. Current contract runtime guide: [contracts-dev.md](../grain/contracts-dev.md).
+
 # JSI — контракты и тесты
 
 ## Что такое JSI

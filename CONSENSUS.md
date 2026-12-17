@@ -5,8 +5,11 @@
 >
 # CONSENSUS.md — MTJS consensus
 
-Status: the model below is the target protocol for branch `main`.
-Sections marked *(in progress)* are specified but not fully implemented yet.
+The active flow is [CONSENSUS-V2.md](CONSENSUS-V2.md). The sections below on
+determinism, signing/admission, storage, node set/keys, key versions and proof
+of possession, certificate chain and catch-up remain the reference for those
+mechanisms. Sections 4–10 describe the old `BlockStart`/`PushOffer` flow and
+are legacy.
 
 ## 1. Idea
 

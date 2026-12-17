@@ -38,10 +38,12 @@ registerQuery("time", function (params) {        // только чтение, w
 
 ## Окружение JS (важно)
 
-Рантайм QuickJS, только int64. **Запрещены** (grep в `r.sh`, tsc их не ловит):
-`Math, JSON, Date, RegExp, Promise, Map, Set, WeakMap, WeakSet, Proxy, Reflect, BigInt, ArrayBuffer, DataView, parseFloat, isNaN, isFinite`.
+Рантайм QuickJS, целочисленная арифметика int64. **Запрещены** (grep в `r.sh`, tsc их не ловит):
+`Math, JSON, Date, RegExp, Promise, Map, Set, WeakMap, WeakSet, Proxy, Reflect, ArrayBuffer, DataView, parseFloat, isNaN, isFinite`.
 
-**Доступны**: `Object, Function, Error, Array, Number, Boolean, String, Symbol, Generator, GeneratorFunction, parseInt, globalThis`.
+**Доступны**: `Object, Function, Error, Array, Number, Boolean, String, Symbol, Generator, GeneratorFunction, parseInt, globalThis`. `BigInt` в qjsi восстановлен.
+
+Важно про целые: API JSI (`consumeValue`, `value`, ttl, amount и т.п.) принимает int64/`Number`. Целочисленные параметры, пришедшие из JSON, могут быть `BigInt`; перед такими вызовами используйте `Number(x)` (см. `gym`/`tickets`).
 
 Арифметика int64: `/` — целочисленное (10/3=3), `+ - *` — с переполнением (→ RangeError).
 
@@ -72,6 +74,33 @@ callMethod(contract, method, params)    // вызвать метод друго�
 callView(contract, view, params, timeout_sec)
 consumeValue(amount) / refundValue(amount) / remainingValue()
 ```
+
+## Деплой и обновление
+
+Контракт деплоится транзакцией к root-контракту; имя в рантайме — без
+`contracts/` и без `.js`:
+
+```js
+[
+  { contract: "root", method: "contract_deploy",
+    params: { name: "counter", src: sourceText, ttl: 100000 } }
+]
+```
+
+- `contract_deploy` требует `ttl` (>0 и ≤ MAX); без него транзакция
+  отклоняется.
+- Для уже существующего контракта исходник заменяется через `contract_update`
+  (`params: { name, src }`); `update_time` растёт, TTL сохраняется.
+- `src` — текст исходника, обычно прочитанный через `mtjs.fs.readFile(path)`.
+- Затем методы вызываются через `callMethod`/`tx_submit`, чтение — через
+  `call_view`/`get_contract`/`get_contract_data`.
+
+## Тестирование
+
+- Нодовые сценарии (`chk-*` в `src/js/ts/src`, `storage/`, `gym/`) запускаются
+  через `pipeline.sh`; это основной способ проверки текущего рантайма.
+- Оффчейн `test_runner` и формат `.tx.js` — старый путь; его описание
+  перенесено в [legacy](../legacy/grain-contracts-jsi-runner.md).
 
 ## Окружение vscode (d.ts)
 

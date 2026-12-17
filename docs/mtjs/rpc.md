@@ -1,3 +1,5 @@
+> This document describes the internal MTJS/Megatron RPC mechanism. It is not the public GRAIN node client API (see `docs/grain/scripts.md`).
+
 ```markdown
 # RPC
 

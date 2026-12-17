@@ -1,12 +1,14 @@
 type GranuleCompression = "cpy" | "zstd" | "lz4";
 // JSI API контрактов (jsi/api/contract_api.cpp, register_api).
-// Рантайм: quickjs_i.c/quickjs_i.h (int64-only, float64 удалён).
+// Рантайм: quickjs_i.c/quickjs_i.h (int64 arithmetic, float64 removed; BigInt restored).
 // banned (grep в r.sh, lib: ["es5"] их содержит, tsc НЕ ловит):
 //   Math, JSON, Date, RegExp, Promise, Map, Set, WeakMap, WeakSet, Proxy, Reflect,
-//   BigInt, ArrayBuffer, DataView, parseFloat, isNaN, isFinite.
+//   ArrayBuffer, DataView, parseFloat, isNaN, isFinite.
 // Доступно в JSI_AddIntrinsicBaseObjects: Object, Function, Error, Array, Number,
 //   Boolean, String, Symbol, Generator, GeneratorFunction, parseInt, globalThis.
 // int64: / — trunc (10/3=3), + - * — overflow → RangeError.
+// BigInt restored in qjsi. JSI APIs taking int64 (value/ttl/amount/consumeValue)
+// expect Number; JSON integer params may arrive as BigInt — use Number(x).
 //
 // ВАЖНО: view не получает msg (анонимный вызов, нет sender/value/nonce/времени).
 //   Время (blockTimestamp) — только в method, через msg.
@@ -92,6 +94,8 @@ interface JsiMsg {
 declare function registerMethod(name: string, fn: (params: any, msg: JsiMsg) => any): void;
 
 declare function registerView(name: string, fn: (params: any) => any): void;
+
+declare function registerQuery(name: string, fn: (params: any) => any): void;
 
 // ============================================================
 // Старый API (плоские ключи): getGranule/createGranule/setGranule

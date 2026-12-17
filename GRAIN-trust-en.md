@@ -1,7 +1,7 @@
 # GRAIN — why a business needs this (notes on trust)
 
 This document is about **the business problem the chain solves**, not about how it
-works (see `CONSENSUS.md` for the protocol). It collects thoughts on trust, the
+works (see `CONSENSUS-V2.md` for the protocol). It collects thoughts on trust, the
 cost of trust, and why this is better than an ordinary database.
 
 ## 0. The short thesis
