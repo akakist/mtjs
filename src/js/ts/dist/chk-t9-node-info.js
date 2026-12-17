@@ -5,11 +5,14 @@ function jstr(v) {
     return JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? Number(x) : x));
 }
 const node = "127.0.0.1:2301";
+let fail = 0;
 function check(cond, msg) {
     if (cond)
         console.log("  ✅", msg);
-    else
+    else {
+        fail++;
         console.log("  ❌", msg);
+    }
 }
 function errStr(e) {
     if (e && typeof e === "object" && ("errcode" in e || "errstr" in e))
@@ -36,6 +39,6 @@ function errStr(e) {
         check(false, "get_node_info: " + errStr(e));
     }
     console.log("DONE");
-    std.exit(0);
-})().catch((e) => console.log("ERR:", errStr(e)));
+    std.exit(fail);
+})().catch((e) => { console.log("ERR:", errStr(e)); std.exit(1); });
 setInterval(() => { }, 1000000);

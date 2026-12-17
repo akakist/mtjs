@@ -104,6 +104,12 @@ async function main() {
     check(s0.genesis_time > 0, "genesis_time > 0");
     check(s0.node_count >= 10, "node_count >= 10 (init_root)");
     check(typeof s0.total_supply === "string", "total_supply string");
+    check(typeof s0.total_stake === "string", "total_stake string");
+    check(typeof s0.account_count === "number", "account_count number");
+    check(typeof s0.node_count === "number", "node_count number");
+    check(typeof s0.contract_count === "number", "contract_count number");
+    check(typeof s0.tx_count === "number", "tx_count number");
+    check(typeof s0.block_height === "number", "block_height number");
     const supply0 = BigInt(s0.total_supply);
     const tx0 = s0.tx_count;
     const bh0 = s0.block_height;

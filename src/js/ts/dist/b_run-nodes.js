@@ -12,7 +12,14 @@ const KEYS_PATH = std.getenv("MTJS_KEYS_PATH") || "keys_test.json";
         process.exit(1);
     }
     const keys = JSON.parse(keysRaw);
-    console.log("[b_run-nodes] starting", NODES, "nodes...");
+    // MTJS_CLOCK_LAGS="n3:-3000000,n7:5000000" — per-node clock skew (µs).
+    const lags = {};
+    for (const pair of (std.getenv("MTJS_CLOCK_LAGS") || "").split(",")) {
+        const p = pair.split(":");
+        if (p.length === 2 && p[0].trim())
+            lags[p[0].trim()] = parseInt(p[1], 10) || 0;
+    }
+    console.log("[b_run-nodes] starting", NODES, "nodes... lags=", JSON.stringify(lags));
     for (let i = 0; i < NODES; i++) {
         const name = `n${i}`;
         const k = keys.nodes && keys.nodes[name];
@@ -42,6 +49,7 @@ const KEYS_PATH = std.getenv("MTJS_KEYS_PATH") || "keys_test.json";
                 Node_my_sk_bls=${k.bls_sk}
                 Node_my_sk_ed=${k.ed_sk}
                 Node_this_node_name=${name}
+                Node_clock_lag_us=${lags[name] || 0}
                 Node_sqlite_pn=db/s${i}
                 db_name=db${i}
                 mysql_max_connections=20

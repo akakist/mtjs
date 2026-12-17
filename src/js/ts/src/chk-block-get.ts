@@ -23,9 +23,10 @@ async function loadKeys() {
     pk = r.pk || "";
 }
 
+let fail = 0;
 function check(cond: boolean, msg: string) {
     if (cond) { console.log("  ✅", msg); }
-    else      { console.log("  ❌", msg); }
+    else      { fail++; console.log("  ❌", msg); }
 }
 function errStr(e: any): string {
     if (e && typeof e === "object" && ("errcode" in e || "errstr" in e))
@@ -59,7 +60,7 @@ async function main() {
 }
 
 main()
-    .then(() =>{ console.log("OK"); std.exit(0);})
+    .then(() =>{ console.log("OK"); std.exit(fail ? 1 : 0);})
     .catch((e: any) => {console.log("ERR:", errStr(e)); std.exit(1);});
 
 setInterval(() => {}, 1000000);

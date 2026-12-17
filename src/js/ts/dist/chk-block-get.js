@@ -22,11 +22,13 @@ async function loadKeys() {
     sk = r.sk;
     pk = r.pk || "";
 }
+let fail = 0;
 function check(cond, msg) {
     if (cond) {
         console.log("  ✅", msg);
     }
     else {
+        fail++;
         console.log("  ❌", msg);
     }
 }
@@ -60,6 +62,6 @@ async function main() {
     check(dt < 10500, "resolved < 10.5s");
 }
 main()
-    .then(() => { console.log("OK"); std.exit(0); })
+    .then(() => { console.log("OK"); std.exit(fail ? 1 : 0); })
     .catch((e) => { console.log("ERR:", errStr(e)); std.exit(1); });
 setInterval(() => { }, 1000000);

@@ -6,8 +6,10 @@ function jstr(v: any): string {
     return JSON.stringify(v, (_k: string, x: any) => (typeof x === "bigint" ? Number(x) : x));
 }
 const node = "127.0.0.1:2301";
+let fail = 0;
 function check(cond: boolean, msg: string) {
-    if (cond) console.log("  ✅", msg); else console.log("  ❌", msg);
+    if (cond) console.log("  ✅", msg);
+    else { fail++; console.log("  ❌", msg); }
 }
 function errStr(e: any): string {
     if (e && typeof e === "object" && ("errcode" in e || "errstr" in e)) return "errcode=" + e.errcode + " errstr=" + e.errstr;
@@ -30,7 +32,7 @@ function errStr(e: any): string {
         check(notFound.found === false, "unknown node → found: false");
     } catch (e: any) { check(false, "get_node_info: " + errStr(e)); }
     console.log("DONE");
-    std.exit(0);
-})().catch((e: any) => console.log("ERR:", errStr(e)));
+    std.exit(fail);
+})().catch((e: any) => { console.log("ERR:", errStr(e)); std.exit(1); });
 setInterval(() => {}, 1000000);
 export {};

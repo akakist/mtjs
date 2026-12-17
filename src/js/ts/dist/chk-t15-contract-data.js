@@ -1,11 +1,14 @@
 #!/usr/local/bin/mtjs
 import * as std from "std";
 const node = "127.0.0.1:2301";
+let fail = 0;
 function check(cond, msg) {
     if (cond)
         console.log("  ✅", msg);
-    else
+    else {
+        fail++;
         console.log("  ❌", msg);
+    }
 }
 function errStr(e) {
     if (e && typeof e === "object" && ("errcode" in e || "errstr" in e))
@@ -25,6 +28,6 @@ function errStr(e) {
         check(false, "get_contract_data: " + errStr(e));
     }
     console.log("DONE");
-    std.exit(0);
-})().catch((e) => console.log("ERR:", errStr(e)));
+    std.exit(fail);
+})().catch((e) => { console.log("ERR:", errStr(e)); std.exit(1); });
 setInterval(() => { }, 1000000);

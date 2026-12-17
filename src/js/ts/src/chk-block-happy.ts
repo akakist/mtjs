@@ -54,8 +54,14 @@ async function main() {
     const req = { tx, nonce: nonce.toString(), value: 1000000, gasLimit: 100000, priority: 0, sender: addr, key_id: 0 };
     const rsp = await mtjs.tx_submit(node, 1, jstr(req), sk, nonce.toString(), () => {});
     console.log("submit:", rsp.err, rsp.err_str, rsp.tx_hash);
+    if (rsp.err) { console.log("RESULT: FAIL submit rejected"); std.exit(1); }
 
     const block = await waitTx(rsp.tx_hash, 10);
+    if (block.status(rsp.tx_hash) !== "ok") {
+        console.log("RESULT: FAIL tx status=" + block.status(rsp.tx_hash)
+                    + " errstr=" + (block.errstr(rsp.tx_hash) || ""));
+        std.exit(1);
+    }
     console.log("block_hash:", block.block_hash);
     console.log("finalized:", block.finalized);
     console.log("status:", block.status(rsp.tx_hash));

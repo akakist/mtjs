@@ -238,9 +238,11 @@ is accepted. Different targets at one height are a fork.
 - A manual state DB reset must also clear the separate cache DB, otherwise
   infinite own-vote records for epoch 0 remain and fence the fresh chain.
   The test restart script now removes `db*_cache` together with state.
-- Runtime tests: full split all-signed abort, delayed Byzantine vote,
-  block-cert priority, stale abort, multiple abort targets, restart vote
-  cache, sync of an abort target.
+- Runtime tests: базовый split + double-sign + abort + slash уже есть
+  (`byz/chk-byz-equivocation`, suite `byz`, 100% комитет). Остаётся:
+  full split all-signed abort, 50% committee, delayed Byzantine vote,
+  block-cert priority, stale abort, multiple abort targets, restart vote cache,
+  sync of an abort target.
 - Observed regression issue: `chk-resurrect.js` can reach a block whose
   `apply_diffs` root differs on non-committee nodes and then stall; this
   appears to be the pre-existing contract/diff state issue, not a consensus

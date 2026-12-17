@@ -8,8 +8,16 @@
 - C++ (билд-хост, Linux): `ssh <build-host> 'cd ~/mtjs/src/build && make -j16'`
 - TS контракты: `cd ~/mtjs/src/js/tsi && ./r.sh` (tsc -b)
 - TS тесты: `cd ~/mtjs/src/js/ts && ./r.sh` (tsc -b)
-- Полный регресс: `cd /tmp/regress && ./b_run-all.sh` (37 тестов)
-- Кластер вручную: `cd /tmp/regress && ./restart2.sh` (10 нод, свежая БД), лог `cluster.log`
+- Полный регресс: `~/mtjs/src/js/ts/dist/pipeline.sh` (35 тестов; его можно
+  запускать из MC) или после первого запуска `cd $HOME/mtjs-regress && ./pipeline.sh`.
+  Короткий вариант — `./b_run-all.sh`, который вызывает `pipeline.sh --suite full`.
+  Рабочий каталог — `$HOME/mtjs-regress` (не `/tmp`: там tmpfs). Пайплайн сам
+  синхронизирует `dist`, поднимает свежий кластер и убивает его по Ctrl-C.
+- Storage: `./pipeline.sh --suite storage`; византийские тесты: `--suite byz`;
+  всё подряд: `--suite all`. Скрипт лежит в `src/js/ts/dist/pipeline.sh`
+  (и копируется в `$HOME/mtjs-regress`), его можно запускать из MC.
+- Кластер вручную: только через `pipeline.sh`; старые `restart*.sh` — legacy
+  (см. техдолг ниже).
 - Правки — в `mtjs/` (рабочая копия внутри workspace); сборка локальная на маке (`make -j8`).
   На маке нужны Homebrew-зависимости; CMakeLists добавляет `/opt/homebrew/{include,lib}` (if(APPLE)).
 - Каждый тест с гранулами гонять на свежем кластере (иначе «x exists» из прошлого прогона).
@@ -75,9 +83,10 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
    (`GetTxREQ` кэширует route к лидеру). Раньше tx мог не дойти (нода early-return в GetTxREQ).
 
 ## Длительный прогон (soak)
-- `/tmp/regress/soak.sh` — стресс на сутки+: нагрузка (тесты по кругу) + мягкие
-  рестарты (краш-восстановление) + контроль стола (blocks) и высот (chk_heights.js).
-  Запуск: `cd /tmp/regress && nohup ./soak.sh &`; следить: `tail -f /tmp/regress/soak.log`.
+- **Legacy/техдолг:** `tools/soak.sh` — стресс на сутки+: нагрузка (тесты по
+  кругу) + мягкие рестарты (краш-восстановление) + контроль стола (blocks) и
+  высот (chk_heights.js). Пока использует `/tmp/regress` и старый
+  `restart2.sh`/`nohup`; в пайплайн ещё не переведён.
 - Высоты читаются `mtjs.get_state().block_height` (= new_epoch); при блок-продакшене
   нормальный разброс ±1 блок.
 
@@ -85,7 +94,7 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
 - clock-lag (`MTJS_CLOCK_LAG_US`) реализован; мульти-процесс soak (`restart_mp.sh`) — не заведён.
 - Сортировка дерева рассылки по `last_update` — отложена (валила регресс).
 - rpcService-сокеты (stale Session) — исторически отложено.
-- `chk-state1`: `tx_count` состояния не растёт (ячейка состояния читается детачнутой).
+- `chk-state1`: старая заметка про нерастущий `tx_count` (ячейка читалась детачнутой); в последнем полном прогоне проверка проходит — пункт, вероятно, устарел.
 - [ ] **Перевести `BlockMetaFull`/`getMetaFull` на новый алгоритм (комитет из prev-сертификата).**
   Ключ/вход меты — `(prev_block->getHash(), round)`, а не `(state_root, round)`.
   Комитет выбирать детерминированно из `prev_block->node_validators` с фильтром
@@ -211,6 +220,35 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
   валит процесс через несколько тысяч блоков, — это инструмент, а не проблема:
   он даёт точку, где смотреть.
 
+
+## Тестовый пайплайн и византийские тесты
+
+- **Канонический запуск** — `src/js/ts/dist/pipeline.sh` (копируется в
+  `$HOME/mtjs-regress`): свежий кластер, suites `full`/`storage`/`byz`/`all`,
+  процесс-группы, `trap` на INT/TERM/EXIT. Ctrl-C или `kill` пайплайна убивает
+  тест и весь кластер. `pipeline.sh stop/status` — для остаточной очистки.
+- **Сделано:** `byz/chk-byz-equivocation` — 100%-й комитет, n0 подписывает два
+  оффера (`byzantine_double_offer`) и второй `ValidateBlockRSP`
+  (`double_sign`); проверяются split, abort по no-quorum proof, slash n0 и
+  продолжение цепочки.
+- **Техдолг по византийским тестам:**
+  - [ ] 50%-й комитет и all-leader split (проверить после удаления FORK SKIP);
+  - [ ] delayed/withheld Byzantine vote; block-cert priority; stale abort;
+        два abort target; restart vote fence; sync abort target;
+  - [ ] malformed leader/vote/abort signatures, forged evidence, bad key_id;
+  - [ ] PoP: отсутствующий/неверный `pop_bls`/`pop_ed`, rogue-key;
+  - [ ] slashing leader equivocation (пока не реализован в протоколе);
+  - [ ] тест сейчас читает `cluster.log`; для остальных сценариев нужен
+        стабильный consensus-state API/хуки.
+- **Техдолг по харнессу:** `tools/soak.sh`, `deadnode.sh`, `delnode.sh`,
+  `restart2.sh`, `stop_nodes.sh` ещё используют `/tmp/regress` и старый
+  `nohup`/`pgrep`; `tools/regress/b_run-nodes.js` — дубликат TS-версии.
+  Перевести на пайплайн/убрать. `pipeline.sh stop` не ловит SIGKILL самого
+  пайплайна без внешнего супервизора (PR_SET_PDEATHSIG) — отдельно.
+- **Тесты с weak-проверками** (block-get/happy/failed/timeout, t9/t15) теперь
+  считают fail и возвращают ненулевой exit; `chk-state` удалён, его schema
+  checks перенесены в `chk-state1`.
+
 ## Что делает пользователь сам (агенту не брать на себя)
 
 - **`eventgen.sh`** — регистрация событий генерируется скриптом. Не писать
@@ -236,10 +274,12 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
 
 **P0 — до открытой сети**
 
-1. [ ] **Rogue-key на BLS — СЛЕДУЮЩИЙ ШАГ.** `execute_node_create` принимает
-   любой `pk_bls` без proof of possession, а `fast_aggregate_verify` складывает
-   ключи. Лечение — **две PoP** (подробно в CONSENSUS.md, раздел
-   «Proof of possession (node keys)»):
+1. [x] **Rogue-key на BLS — PoP реализован** (`node_create` и `node_update_key`
+   требуют `pop_bls`/`pop_ed`, проверка в `tr_exec.cpp`). Остаётся техдолг:
+   negative-тесты на отсутствующий/битый PoP и на занятие имени чужим ключом.
+   Подробно — CONSENSUS.md, раздел «Proof of possession (node keys)».
+   Исходная формулировка: `execute_node_create` принимал любой `pk_bls` без
+   proof of possession; лечение — **две PoP**:
    ```
    msg_pop = "PoP|v1|" || owner || name || bls_pk_bin || ed_pk_bin   // outBuffer, длины
    digest  = blake2b(msg_pop)

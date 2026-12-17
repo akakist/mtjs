@@ -64,12 +64,17 @@ async function main() {
     const rsp = await mtjs.tx_submit(node, 1, jstr(req), sk, nonce, () => { });
     console.log("submit:", rsp.err, rsp.err_str, rsp.tx_hash);
     if (rsp.err) {
-        console.log("rejected before block");
-        return;
+        console.log("RESULT: FAIL rejected before block");
+        std.exit(1);
     }
     const block = await waitTx(rsp.tx_hash, 10);
-    console.log("status:", block.status(rsp.tx_hash));
+    const status = block.status(rsp.tx_hash);
+    console.log("status:", status);
     console.log("errstr:", block.errstr(rsp.tx_hash));
+    if (status !== "err") {
+        console.log("RESULT: FAIL expected err, got " + status);
+        std.exit(1);
+    }
     console.log("emits:", jstr(block.emits(rsp.tx_hash)));
 }
 main().then(() => { console.log("OK"); std.exit(0); }).catch((e) => { console.log("ERR:", jstr(e)); std.exit(1); });

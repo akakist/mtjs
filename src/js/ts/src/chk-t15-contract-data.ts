@@ -2,8 +2,10 @@
 import * as std from "std";
 
 const node = "127.0.0.1:2301";
+let fail = 0;
 function check(cond: boolean, msg: string) {
-    if (cond) console.log("  ✅", msg); else console.log("  ❌", msg);
+    if (cond) console.log("  ✅", msg);
+    else { fail++; console.log("  ❌", msg); }
 }
 function errStr(e: any): string {
     if (e && typeof e === "object" && ("errcode" in e || "errstr" in e)) return "errcode=" + e.errcode + " errstr=" + e.errstr;
@@ -19,7 +21,7 @@ function errStr(e: any): string {
         check(r.key === "pass/u0", "key echoed");
     } catch (e: any) { check(false, "get_contract_data: " + errStr(e)); }
     console.log("DONE");
-    std.exit(0);
-})().catch((e: any) => console.log("ERR:", errStr(e)));
+    std.exit(fail);
+})().catch((e: any) => { console.log("ERR:", errStr(e)); std.exit(1); });
 setInterval(() => {}, 1000000);
 export {};
