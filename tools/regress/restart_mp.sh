@@ -12,7 +12,7 @@ for p in $(pgrep -f "$MTJS" 2>/dev/null); do
 done
 sleep 2
 cd /tmp/regress || exit 1
-rm -rf db db0 db1 db2 db3 db4 db5 db6 db7 db8 db9 storage node_pids.txt node_*.log
+rm -rf db db0 db1 db2 db3 db4 db5 db6 db7 db8 db9 db*_cache storage node_pids.txt node_*.log
 rsync -a --exclude "db*" --exclude storage --exclude "*.log" "$HOME/mtjs/src/js/ts/dist/" /tmp/regress/
 for i in $(seq 0 9); do
     MTJS_NODE_IDX=$i MTJS_KEYS_PATH=keys_test.json nohup "$MTJS" b_run-node.js > node_$i.log 2>&1 &

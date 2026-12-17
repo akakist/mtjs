@@ -13,7 +13,7 @@ done
 sleep 2
 
 cd /tmp/regress || exit 1
-rm -rf db db0 db1 db2 db3 db4 db5 db6 db7 db8 db9 storage
+rm -rf db db0 db1 db2 db3 db4 db5 db6 db7 db8 db9 db*_cache storage
 rsync -a --exclude 'db*' --exclude storage --exclude '*.log' \
       "$HOME/mtjs/src/js/ts/dist/" /tmp/regress/
 nohup "$MTJS" b_run-nodes.js > /tmp/regress/cluster.log 2>&1 &
