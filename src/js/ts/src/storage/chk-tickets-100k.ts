@@ -54,13 +54,19 @@ function errStr(e: any): string {
 const pending: { [h: string]: { resolve: (b: Block) => void; reject: (e: any) => void; timer: any } } = {};
 const txSeenBlocks: { [h: string]: Block } = {};
 const inFlight = new Set<string>();
+const seenTx = new Set<string>();
 
 for (let i = 0; i < NODES; i++) {
     const na = nodeAddr(i);
     mtjs.tx_subscribe(na, (b: Block) => {
-    for (const h of b.tx_hashes) { if (!txSeenBlocks[h]) txSeenBlocks[h] = b; }
         for (const h of b.tx_hashes) {
-            if (inFlight.has(h)) inFlight.delete(h);
+            const wasInFlight = inFlight.has(h);
+            if (wasInFlight) inFlight.delete(h);
+            if (!seenTx.has(h)) {
+                seenTx.add(h);
+                if (!wasInFlight && !txSeenBlocks[h])
+                    txSeenBlocks[h] = b;
+            }
             const p = pending[h];
             if (p) { delete pending[h]; clearTimeout(p.timer); p.resolve(b); }
         }
@@ -178,7 +184,11 @@ async function submitBatch(txs: BatchTx[]): Promise<number> {
         }), t.sk, t.nonce, () => {})
             .then(rsp => {
                 if (rsp.err) return;
-                inFlight.add(rsp.tx_hash);
+                // The block may have been produced before tx_submit's RPC
+                // response resolved.  txSeenBlocks already saw its hash; do
+                // not re-add it to inFlight after the event was consumed.
+                if (txSeenBlocks[rsp.tx_hash]) delete txSeenBlocks[rsp.tx_hash];
+                else inFlight.add(rsp.tx_hash);
                 sent++;
             })
             .catch(e => {});
@@ -334,7 +344,10 @@ async function main() {
                 nonce: nonceCreate, value: 0, gasLimit: 20000, priority: 0, sender: rootAddr, key_id: 0,
             }), rootSk, nonceCreate, () => {})
             .then((rsp): UserSubmit => {
-                if (!rsp.err) inFlight.add(rsp.tx_hash);
+                if (!rsp.err) {
+                    if (txSeenBlocks[rsp.tx_hash]) delete txSeenBlocks[rsp.tx_hash];
+                    else inFlight.add(rsp.tx_hash);
+                }
                 return { ok: !rsp.err, rsp, name: uName, phase: "create" };
             })
             .catch((e): UserSubmit => ({ ok: false, err: e, name: uName, phase: "create" }))
@@ -348,7 +361,10 @@ async function main() {
                 nonce: nonceTransfer, value: Number(need), gasLimit: 20000, priority: 0, sender: rootAddr, key_id: 0,
             }), rootSk, nonceTransfer, () => {})
             .then((rsp): UserSubmit => {
-                if (!rsp.err) inFlight.add(rsp.tx_hash);
+                if (!rsp.err) {
+                    if (txSeenBlocks[rsp.tx_hash]) delete txSeenBlocks[rsp.tx_hash];
+                    else inFlight.add(rsp.tx_hash);
+                }
                 return { ok: !rsp.err, rsp, name: uName, phase: "transfer" };
             })
             .catch((e): UserSubmit => ({ ok: false, err: e, name: uName, phase: "transfer" }))

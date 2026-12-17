@@ -171,14 +171,16 @@ async function main() {
     const kpE = mtjs.generate_keypair(0);
     const nodeName = "n_gc_test_" + Date.now();
     {
+        const params = mtjs.node_create_params({
+            name: nodeName,
+            ip: "127.0.0.1:9999",
+            owner: rootAddr,
+            bls_sk: kpB.sk,
+            ed_sk: kpE.sk,
+            ttl: 2,
+        });
         const { rsp, block } = await submitAndWait(rootSk, rootAddr, [
-            { contract: "root", method: "node_create", params: {
-                    name: nodeName,
-                    ip: "127.0.0.1:9999",
-                    pk_ed: kpE.pk,
-                    pk_bls: kpB.pk,
-                    ttl: 2,
-                } },
+            { contract: "root", method: "node_create", params },
         ]);
         check(block.status(rsp.tx_hash) === "ok", "node_create ok (errstr=" + (block.errstr(rsp.tx_hash) || "") + ")");
     }

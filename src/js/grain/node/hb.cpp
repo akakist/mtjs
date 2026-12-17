@@ -85,20 +85,25 @@ bool Node::Service::GetTxRSP(const MsgData::GetTxRSP *r, const NODE_id &src_node
         THASH_id h = z->getHash();
         if (transaction_pool.count(h)) continue;   // уже проверена при приёме
         // tx от пира проходят ту же проверку, что и от клиента
-        if (auto err = check_tx_admission(z))
+        ADDRESS_id senderAddress;
+        uint64_t key_id=0;
+        if (auto err = check_tx_admission(z, &senderAddress, &key_id))
         {
             logNode("GetTxRSP: drop tx %s from %s: %s", base16::encode(h.container).c_str(),
                     src_node.container.c_str(), err->c_str());
             continue;
         }
+        z->sender_addr=senderAddress;
+        z->sender_key_id=key_id;
+        z->sender_resolved=true;
         transaction_pool.insert({h, z});
     }
     if(!r->hb_hash.container.empty())
         hb_blocks[r->hb_hash].tx_responded.insert(src_node);
 
-    // Reset the post-consensus mini-debounce on every answer for the current
-    // HB, including empty answers.  GetTxREQ stops at quorum, so this cannot
-    // be starved by the periodic request loop.
+    // Post-consensus mini-debounce: reset on every answer while waiting for
+    // the collection to drain.  GetTxREQ stops as soon as quorum is reached,
+    // so duplicate answers are bounded.
     auto mf=getMetaFull();
     if(mf->leader().name==this_node_name && !r->hb_hash.container.empty())
     {
@@ -505,6 +510,11 @@ bool Node::Service::BlockStartREQ(const MsgData::BlockStartREQ* r, const NODE_id
 std::vector<REF_getter<MsgData::TX>> Node::Service::collectTx()
 {
     MUTEX_INSPECTOR;
+    // Only a contiguous nonce sequence starting at the account nonce can
+    // execute.  Keep future-nonce transactions in the pool instead of
+    // dropping them after a failed block execution; otherwise an incomplete
+    // GetTx answer set permanently loses the high-nonce tail (and with it
+    // every low-nonce transaction that arrives in a later round).
     std::map<std::string, std::map<int64_t, std::vector<REF_getter<MsgData::TX>>>> ordered;
     for (auto &z : transaction_pool) {
         auto sk = z.second->getSenderKey();
@@ -520,18 +530,26 @@ std::vector<REF_getter<MsgData::TX>> Node::Service::collectTx()
                     base16::encode(z.first.container).c_str(), err->c_str());
             continue;
         }
-        ordered[sk->first][nonce].push_back(z.second);
+        std::string sender = z.second->sender_resolved ? z.second->sender_addr.addr : sk->first;
+        ordered[sender][nonce].push_back(z.second);
     }
     transaction_pool.clear();
     std::vector<REF_getter<MsgData::TX>> out;
-    // Ограничиваем блок: тяжёлый блок не успевает в block-expiry -> fail leader -> стол.
     for (auto &x : ordered) {
+        ADDRESS_id sender;
+        sender.addr = x.first;
+        auto u = cells::getAddressStateNoCreateConst(root.get(), db_state.get(), sender);
+        int64_t next = u.valid() ? u->getNonce() : -1;
         for (auto &y : x.second) {
+            const int64_t nonce = y.first;
+            if (next >= 0 && nonce < next)
+                continue;  // already consumed stale tx
             for (auto &z : y.second) {
-                // всё возвращаем в пул (принятые удалит обработчик блока),
-                // но в блок берём не больше лимита
                 transaction_pool.insert_or_assign(z->getHash(), z);
-                if (out.size() < (size_t)MAX_TXS_PER_BLOCK) out.push_back(z);
+                if (next >= 0 && nonce == next && out.size() < (size_t)MAX_TXS_PER_BLOCK) {
+                    out.push_back(z);
+                    next++;
+                }
             }
         }
     }
@@ -539,7 +557,6 @@ std::vector<REF_getter<MsgData::TX>> Node::Service::collectTx()
             out.size(), transaction_pool.size());)
     return out;
 }
-
 
 bool Node::Service::verify_blockStartCERT(const REF_getter<MsgData::BlockStartCERT>& blockStartCERT)
 {

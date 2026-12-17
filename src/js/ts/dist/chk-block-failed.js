@@ -54,11 +54,14 @@ async function main() {
     await loadKeys();
     const addr = mtjs.addr_from_name("root");
     const ui = await mtjs.get_user_nonce(node, addr, 2);
-    const bad = (BigInt(ui.nonce) + 100000n).toString();
-    console.log("bad nonce:", bad, "(real:", ui.nonce, ")");
-    const tx = [{ contract: "root", method: "mint", params: { amount: "1" } }];
-    const req = { tx, nonce: bad, value: 1000000, gasLimit: 100000, priority: 0, sender: addr, key_id: 0 };
-    const rsp = await mtjs.tx_submit(node, 1, jstr(req), sk, bad, () => { });
+    const nonce = ui.nonce.toString();
+    console.log("nonce:", nonce);
+    // Future-nonce transactions are retained for a later round (they are not
+    // an error block).  Exercise a failing transaction with the current nonce:
+    // an unknown root method is admitted, included and fails at execution.
+    const tx = [{ contract: "root", method: "no_such_method", params: {} }];
+    const req = { tx, nonce, value: 1000000, gasLimit: 100000, priority: 0, sender: addr, key_id: 0 };
+    const rsp = await mtjs.tx_submit(node, 1, jstr(req), sk, nonce, () => { });
     console.log("submit:", rsp.err, rsp.err_str, rsp.tx_hash);
     if (rsp.err) {
         console.log("rejected before block");

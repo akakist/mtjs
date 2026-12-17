@@ -776,11 +776,10 @@ void Node::Service::ALARM_VALIDATE_BLOCK_END()
             DBG(logNode("apply_diffs"));
         }
     }
-    // winner_com пустой = ни один голосующий не признан членом комитета ПО НАШЕМУ
-    // состоянию. Это нормально, когда мы отстали (наш комитет другой), и вилкой
-    // не является. Вилка — только когда оба победителя есть и они разные.
-    if(winner_com.container.size() && winner_all!=winner_com)
-    { logErr2("FORK SUSPECT: winner_all=%s winner_com=%s -> skip",winner_all.str().c_str(),winner_com.str().c_str()); return; }
+    // In v2 every validator votes, so the committee winner and the total
+    // winner may legitimately differ while no quorum certificate exists.
+    // Safety is decided by quorum_all / the no-quorum abort proof, not by
+    // comparing these two local maxima.
     if(!winner_com.container.size())
         winner_com=winner_all;
     if(quorum_all)

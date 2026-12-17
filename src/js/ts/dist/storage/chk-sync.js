@@ -186,14 +186,16 @@ async function main() {
     const kpBls = mtjs.generate_keypair(3); // bls12-381
     {
         console.log("\n[t4] node_create " + TEST_NODE_NAME);
+        const params = mtjs.node_create_params({
+            name: TEST_NODE_NAME,
+            ip: testNode,
+            owner: rootAddr,
+            bls_sk: kpBls.sk,
+            ed_sk: kpEd.sk,
+            ttl: 100000,
+        });
         const { rsp, block } = await submitAndWait([
-            { contract: "root", method: "node_create", params: {
-                    name: TEST_NODE_NAME,
-                    ip: testNode,
-                    pk_ed: kpEd.pk,
-                    pk_bls: kpBls.pk,
-                    ttl: 100000,
-                } },
+            { contract: "root", method: "node_create", params },
         ]);
         check(block.status(rsp.tx_hash) === "ok", "node_create ok (errstr=" + (block.errstr(rsp.tx_hash) || "") + ")");
         const ni = await mtjs.get_node_info(node, TEST_NODE_NAME, 3);

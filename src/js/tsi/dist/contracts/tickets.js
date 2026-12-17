@@ -29,11 +29,12 @@ registerMethod("buyTicket", function (p, m) {
     var s = seat.get();
     if (s && s.sold)
         throw new Error("already sold");
-    consumeValue(p.amount);
-    seat.set({ owner: String(m.sender), paid: p.amount, sold: true }); // ← владелец здесь (O(1))
+    var amount = Number(p.amount);
+    consumeValue(amount);
+    seat.set({ owner: String(m.sender), paid: amount, sold: true }); // ← владелец здесь (O(1))
     e.sold = Number(e.sold) + 1;
     event.set(e);
-    emit("TicketSold", { event: p.event, sector: p.sector, row: p.row, seat: p.seat, owner: String(m.sender), paid: p.amount });
+    emit("TicketSold", { event: p.event, sector: p.sector, row: p.row, seat: p.seat, owner: String(m.sender), paid: amount });
 });
 registerView("getTicket", function (p) {
     var event = get("event/" + String(p.event));
