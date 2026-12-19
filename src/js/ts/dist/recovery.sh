@@ -1,17 +1,13 @@
 #!/bin/bash
-# Recovery scenario: 10 separate node processes, then four of them crash
-# (or are partitioned away).  With six live nodes no block can be finalized.
-# When the four nodes return, they must fetch the unfinalized round and
-# finish the existing block, not create a conflicting offer/abort.
+# Recovery scenario with sequential outages and sequential catch-up.
 #
-# This script is intentionally self-contained: it starts 10 processes with
-# b_run-node.js, kills nodes 1..4, waits for a stable height, restarts them,
-# and verifies that (a) the height advances, (b) GetRoundREQ was issued by a
-# returning node, and (c) no abort was committed for the stopped round.
+# Ten separate node processes are started.  Nodes are stopped one at a time
+# (the current leader is kept alive if it is known) until the chain stops
+# producing blocks: with six live nodes no block can be finalized.  Then the
+# stopped nodes are started one at a time.  The first returned node must bring
+# the quorum back, and every subsequent node must catch up with the live chain.
 #
-# It is run from the test root by pipeline.sh --suite recovery.  All node
-# processes stay in this script's process group; Ctrl-C/pipeline stop kills
-# the whole group.
+# Run from the test root with: pipeline.sh --suite recovery
 set -u
 
 ROOT="${MTJS_RECOVERY_ROOT:-$(pwd)}"
@@ -49,17 +45,26 @@ stop_node() {
     PIDS[$i]=""
 }
 
-max_epoch() {
-    grep -h '\[block\] epoch=' node_*.log 2>/dev/null \
-        | sed -E 's/.*\[block\] epoch=([0-9]+).*/\1/' \
-        | sort -n | tail -1
+node_height() {
+    local i="$1"
+    NODE_NAME="n$i" "$MTJS_BIN" recovery_query.js 2>/dev/null
 }
+
+# n9 stays alive throughout the outage window and is used as the RPC height
+# anchor.  Log lines are not used for height because stdout is buffered and the
+# leader may be one of the stopped nodes.
+ANCHOR=9
+chain_height() {
+    node_height "$ANCHOR"
+}
+
 count_aborts() {
     grep -h 'abort: commit target' node_*.log 2>/dev/null | wc -l
 }
 count_requests() {
     grep -h 'GetRoundREQ: request' node_*.log 2>/dev/null | wc -l
 }
+
 fail() {
     echo "recovery: FAIL: $*" >&2
     echo "----- node log tail -----" >&2
@@ -71,6 +76,93 @@ fail() {
     exit 1
 }
 
+# Wait for two new blocks.  This distinguishes a still-live quorum from the
+# case where only an already in-flight block drains after a kill.
+wait_two_blocks() {
+    local start="$1" timeout="${2:-30}" h
+    local n=$((timeout * 2))
+    for _ in $(seq 1 "$n"); do
+        h="$(chain_height)"
+        if [ -n "$h" ] && [ "$h" -ge $((start + 2)) ]; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
+wait_stable() {
+    local quiet="${1:-8}" last="" stable=0 h
+    local n=$(( (quiet + 2) * 2 ))
+    for _ in $(seq 1 "$n"); do
+        h="$(chain_height)"
+        if [ -n "$h" ] && [ "$h" = "$last" ]; then
+            stable=$((stable + 1))
+        else
+            last="$h"
+            stable=0
+        fi
+        if [ "$stable" -ge $((quiet * 2)) ]; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
+wait_chain_resume() {
+    local stalled="$1" h
+    for _ in $(seq 1 360); do
+        h="$(chain_height)"
+        if [ -n "$h" ] && [ "$h" -gt "$stalled" ]; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
+wait_node_catchup() {
+    local i="$1" timeout="${2:-90}" h nh
+    local n=$((timeout * 2))
+    for _ in $(seq 1 "$n"); do
+        h="$(chain_height)"
+        nh="$(node_height "$i")"
+        # get_state.block_height and the committed block log can be one apart
+        # while a block is being finalized.
+        if [ -n "$h" ] && [ -n "$nh" ] && [ "$nh" -ge $((h - 1)) ]; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
+wait_all_caught_up() {
+    local timeout="${1:-60}" h nh i all_ok n
+    n=$((timeout * 2))
+    for _ in $(seq 1 "$n"); do
+        h="$(chain_height)"
+        if [ -z "$h" ]; then
+            sleep 0.5
+            continue
+        fi
+        all_ok=1
+        for i in $(seq 0 $((NODES - 1))); do
+            nh="$(node_height "$i")"
+            if [ -z "$nh" ] || [ "$nh" -lt $((h - 2)) ]; then
+                all_ok=0
+                break
+            fi
+        done
+        if [ "$all_ok" -eq 1 ]; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
 rm -f node_*.log
 
 echo "recovery: starting $NODES separate nodes in $ROOT"
@@ -80,94 +172,86 @@ done
 
 H=""
 for _ in $(seq 1 120); do
-    H="$(max_epoch)"
+    H="$(chain_height)"
     if [ -n "$H" ] && [ "$H" -ge 5 ]; then
         break
     fi
     sleep 0.5
 done
 [ -n "$H" ] && [ "$H" -ge 5 ] || fail "cluster did not produce blocks (height=$H)"
+wait_all_caught_up 60 || fail "initial cluster did not converge to a common height"
+H="$(chain_height)"
 echo "recovery: healthy at height $H"
 
-# Include the current leader in the crash set.  This exercises both sides of
-# new-leader continuation: the remaining nodes keep the active offer, and the
-# restarted old leader must fetch it instead of immediately creating a new one.
 LEADER_LINE="$(grep -h '\[Node\].*leader n' node_*.log 2>/dev/null | sort -n | tail -1)"
 LEADER_IDX="$(echo "$LEADER_LINE" | sed -E 's/.*leader n([0-9]+).*/\1/')"
 case "$LEADER_IDX" in
     ''|*[!0-9]*) LEADER_IDX="" ;;
 esac
-KILL_LIST=()
+
+KILL_ORDER=()
 for i in $(seq 0 $((NODES - 1))); do
-    [ "${#KILL_LIST[@]}" -ge 4 ] && break
-    # Keep the current leader alive: it holds the active offer/votes.  The
-    # returning nodes must fetch that round, rather than simply produce a new
-    # offer in a new round.
     if [ -n "$LEADER_IDX" ] && [ "$i" = "$LEADER_IDX" ]; then
         continue
     fi
-    KILL_LIST+=("$i")
+    KILL_ORDER+=("$i")
 done
+[ "${#KILL_ORDER[@]}" -gt 0 ] || fail "no kill candidates"
 
-echo "recovery: leader=n${LEADER_IDX:-?} stays up; stopping nodes ${KILL_LIST[*]}"
-for i in "${KILL_LIST[@]}"; do
-    stop_node "$i"
-done
-
-# Let any already-voting round drain, then wait until height is stable with
-# only six live nodes.  Six votes can never form a 67% quorum.
-last=""
-stable=0
-for _ in $(seq 1 120); do
-    H="$(max_epoch)"
-    if [ "$H" = "$last" ]; then
-        stable=$((stable + 1))
-    else
-        last="$H"
-        stable=0
-    fi
-    if [ "$stable" -ge 12 ]; then
-        break
-    fi
-    sleep 0.5
-done
-[ "$stable" -ge 12 ] || fail "height did not stabilize after stopping four nodes (height=$H)"
-STALL_H="$H"
 ABORTS_BEFORE="$(count_aborts)"
 REQUESTS_BEFORE="$(count_requests)"
-echo "recovery: stalled at height $STALL_H (aborts=$ABORTS_BEFORE, requests=$REQUESTS_BEFORE)"
+KILLED=()
+PREV="$(chain_height)"
 
-echo "recovery: returning nodes ${KILL_LIST[*]}"
-for i in "${KILL_LIST[@]}"; do
-    start_node "$i"
-done
-
-RECOVERED=0
-for _ in $(seq 1 180); do
-    H="$(max_epoch)"
-    if [ -n "$H" ] && [ "$H" -gt "$STALL_H" ]; then
-        RECOVERED=1
+echo "recovery: leader=n${LEADER_IDX:-?} stays up; stopping nodes one by one"
+for i in "${KILL_ORDER[@]}"; do
+    stop_node "$i"
+    KILLED+=("$i")
+    # Baseline must be taken after the kill: otherwise blocks that committed
+    # between the previous baseline and the kill are counted as progress.
+    PREV="$(chain_height)"
+    echo "recovery: stopped n$i (alive=$((NODES - ${#KILLED[@]})), baseline=$PREV)"
+    if wait_two_blocks "$PREV" 30; then
+        PREV="$(chain_height)"
+        echo "recovery: blocks continue at height $PREV"
+        continue
+    fi
+    # No two blocks appeared.  Make sure the height is actually quiet rather
+    # than merely waiting for a burst of loaded block production.
+    if wait_stable 8; then
+        STALL_H="$(chain_height)"
+        echo "recovery: blocks stopped at height $STALL_H after ${#KILLED[@]} stops"
         break
     fi
-    sleep 0.5
+    PREV="$(chain_height)"
+    echo "recovery: height is still moving slowly at $PREV"
 done
-[ "$RECOVERED" -eq 1 ] || fail "height did not advance after nodes returned (height=$H, stalled=$STALL_H)"
 
-# Let one more block settle, then check that the recovered round completed
-# normally rather than through AbortTargetCERT.
-sleep 2
-H="$(max_epoch)"
+[ -n "${STALL_H:-}" ] || fail "chain did not stop after sequential node stops (killed ${KILLED[*]:-none})"
+[ "${#KILLED[@]}" -eq 4 ] || fail "chain stopped after ${#KILLED[@]} kills, expected 4 for 10 nodes with >2/3 quorum"
+
+echo "recovery: stalled at height $STALL_H; killed ${KILLED[*]} (aborts=$ABORTS_BEFORE, requests=$REQUESTS_BEFORE)"
+
+for i in "${KILLED[@]}"; do
+    echo "recovery: returning n$i"
+    start_node "$i"
+    wait_chain_resume "$STALL_H" || fail "chain did not resume after returning n$i"
+    echo "recovery: chain resumed at height $(chain_height)"
+    wait_node_catchup "$i" 180 \
+        || fail "n$i did not catch up after restart (height=$(node_height "$i"), chain=$(chain_height))"
+    echo "recovery: n$i caught up (height=$(node_height "$i"))"
+done
+
+wait_all_caught_up 60 || fail "not all nodes caught up at the end"
+
+H="$(chain_height)"
 ABORTS_AFTER="$(count_aborts)"
 REQUESTS_AFTER="$(count_requests)"
 
 [ "$ABORTS_AFTER" = "$ABORTS_BEFORE" ] \
     || fail "recovery created an abort (before=$ABORTS_BEFORE after=$ABORTS_AFTER)"
-# A successful round can also complete without an explicit fetch if the
-# remaining nodes already have enough state / a new leader is elected.  The
-# request counter is diagnostic; the hard requirement is that the round was
-# not replaced by an abort and the height advanced.
 if [ "$REQUESTS_AFTER" -le "$REQUESTS_BEFORE" ]; then
     echo "recovery: note: no GetRoundREQ was needed (height advanced normally)"
 fi
 
-echo "recovery: OK height $STALL_H -> $H, requests $REQUESTS_BEFORE -> $REQUESTS_AFTER, aborts unchanged"
+echo "recovery: OK stalls=${#KILLED[@]} height $STALL_H -> $H, requests $REQUESTS_BEFORE -> $REQUESTS_AFTER, aborts unchanged"

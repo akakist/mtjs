@@ -323,12 +323,25 @@ bool Node::Service::GetRoundREQ(const MsgData::GetRoundREQ* r, const NODE_id &sr
         return true;
     const THASH_id base=prev_root_hash_Z();
     const int64_t ep=epoch_current();
-    if(r->prev_root != base || r->new_epoch != ep)
-        return true;
     auto mf=getMetaFull();
     auto ip=mf->getIP(src_node);
     if(!ip)
         return true;
+    if(r->prev_root != base || r->new_epoch != ep)
+    {
+        // A returned node may be several committed blocks behind and still
+        // send GetRoundREQ for its old base.  Give it our head certificate;
+        // ValidateBlockCERT will start the normal sync/catch-up path.
+        if(r->new_epoch < ep || (r->new_epoch == ep && r->prev_root != base))
+        {
+            if(prev_block.valid())
+                send_NodeMsg_direct(prev_block.get(), *ip);
+            logNode("GetRoundREQ: behind from=%s req=%lld/%s head=%lld/%s -> send head cert",
+                    src_node.container.c_str(), (long long)r->new_epoch,
+                    r->prev_root.str().c_str(), (long long)ep, base.str().c_str());
+        }
+        return true;
+    }
     auto &bt=l_blocks[base];
     logNode("GetRoundREQ: answer from=%s base=%s epoch=%lld",
             src_node.container.c_str(), base.str().c_str(), (long long)ep);

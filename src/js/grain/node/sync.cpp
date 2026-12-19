@@ -128,7 +128,12 @@ bool Node::Service::syncGetGranulesREQ(const bcEvent::syncGetGranulesREQ*e)
     // Размер ответа и так ограничен пачками (см. collect_granules_since_blocktimestamp).
 
     int64_t cnt=0;
-    collect_granules_since_blocktimestamp(root.get(),db_state.get(),TIME_mks{e->since_block_timestamp},ret,cnt,e->route);
+    // The in-memory root may already contain an uncommitted block (processed
+    // offer / applied diffs).  Serving that dirty tree together with the
+    // committed root hash makes the receiver reconstruct a different root.
+    // Read the committed root from RocksDB for the sync response.
+    REF_getter<Cellable> committed_root=getRoot(db_state.get(), prev_block);
+    collect_granules_since_blocktimestamp(committed_root.get(),db_state.get(),TIME_mks{e->since_block_timestamp},ret,cnt,e->route);
 
     // prev_block отдаём вместе с финальной пачкой: без него клиент не может
     // обновить prev_root_hash_Z()/epoch_current()/current_leader().
@@ -191,14 +196,15 @@ bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
         if(m->root_hash!=roothash)
         {
             // Слияние по дельте не сошлось: у клиента нет части старых ячеек,
-            // а сервер по фильтру >since их уже не отдаст. Следующий запрос — с since=0.
-            // sync_in_progress остаётся true: дерево неполное, нужен повтор.
-            logNode("sync: root hash not matched %s %s -> local heal (no retry)",
+            // а сервер по фильтру >since их уже не отдаст. Возвращаемся к
+            // закоммиченному состоянию и просим следующий sync с since=0.
+            logNode("sync: root hash not matched %s %s -> retry full sync",
                     m->root_hash.str().c_str(),roothash.str().c_str());
-            // Не ждём вотчдог: локально возвращаемся к закоммиченному состоянию
-            // и спокойно работаем дальше. Сеть не трогаем — иначе получается петля.
+            // The delta was not enough (old cells were compacted or the local
+            // tree is incomplete).  Return to the committed root, but remember
+            // that the next request must be a full sync (since=0).
             sync_in_progress=false;
-            sync_full=false;
+            sync_full=true;
             sync_fresh_root=false;
             l_blocks.clear();
             block_meta.clear();
@@ -245,7 +251,9 @@ bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
         if(new_pb.valid())
         {
             prev_block=new_pb;
-            last_block_commit_time=iUtils->getNow();
+            // After catching up, probe the current unfinalized round
+            // immediately instead of waiting for the next commit timeout.
+            last_block_commit_time=TIME_mks{};
             hb_lock_clear("sync");
             l_blocks.clear();
             block_meta.clear();

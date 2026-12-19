@@ -937,6 +937,14 @@ void Node::Service::ALARM_SYNC_REQUIRED()
     MUTEX_INSPECTOR;
     if(head_certs.empty())
         return;
+    if(sync_in_progress)
+    {
+        // Head certificates arrive repeatedly while the first request is in
+        // flight.  Starting a second sync interleaves granules from different
+        // responses and corrupts the reconstructed root.
+        head_certs.clear();
+        return;
+    }
     auto mf=getMetaFull();
     int64_t best=-1;
     std::vector<REF_getter<MsgData::ValidateBlockCERT> > cand;
@@ -969,6 +977,8 @@ void Node::Service::ALARM_SYNC_REQUIRED()
     if(!ip) return;
     const int64_t since = (prev_block.valid() && !sync_full)
         ? prev_block->blockInfo->heart_beat->block_timestamp.v : 0;
+    if(sync_full)
+        sync_fresh_root=true;
     REF_getter<bcEvent::syncGetGranulesREQ> rq =
         new bcEvent::syncGetGranulesREQ(since, this_node_name, getNow().v, ListenerBase::serviceId);
     rq->sign(my_sk_ed);
