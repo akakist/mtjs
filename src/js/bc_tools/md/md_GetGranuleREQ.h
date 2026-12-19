@@ -8,11 +8,6 @@ namespace MsgData
         GetGranuleREQ():Base(msgid::GetGranuleREQ) {}
         std::string addr;   // dbId, 32 байта (бинарный)
         std::string hash;   // blake2b(body), 32 байта (бинарный); пусто — не проверять
-        void update(Blake2bHasher& h) const
-        {
-            h.update(addr);
-            h.update(hash);
-        }
         void pack(outBuffer& b) const final
         {
             Base::pack(b);

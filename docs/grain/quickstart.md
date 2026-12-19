@@ -45,6 +45,7 @@ cp keys_test.json gym/
 ./pipeline.sh --suite full
 ./pipeline.sh --suite storage
 ./pipeline.sh --suite byz
+./pipeline.sh --suite recovery
 ./pipeline.sh --suite all
 ```
 

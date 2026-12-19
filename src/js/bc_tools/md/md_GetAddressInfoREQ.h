@@ -7,7 +7,6 @@ struct GetAddressInfoREQ: public Base  {
         THASH_id getHash() const override { return hashPacked(); }
     GetAddressInfoREQ():Base(msgid::GetAddressInfoREQ) {}
     ADDRESS_id addr;
-    void update(Blake2bHasher& h) const { h.update(addr.addr);  }
     void pack(outBuffer& b) const final { Base::pack(b);  b << addr; }
     void unpack(inBuffer& b) final { Base::unpack(b);  b >> addr; }
     static Base* construct() { return new GetAddressInfoREQ(); }

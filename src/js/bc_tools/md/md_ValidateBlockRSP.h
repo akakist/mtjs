@@ -29,15 +29,6 @@ namespace MsgData
         uint32_t key_id = 0;
 
 
-        void update(Blake2bHasher& h) const
-        {
-            blockInfo->update(h);
-            h.update(sig.serialize());
-            h.update(node_validator.container);
-            h.update(std::to_string(key_id));
-
-
-        }
         void pack(outBuffer& b) const final
         {
             MUTEX_INSPECTOR;

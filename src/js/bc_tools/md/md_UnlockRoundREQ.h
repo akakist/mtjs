@@ -20,14 +20,6 @@ namespace MsgData
         THASH_id base_root;
         std::vector<REF_getter<ValidateBlockRSP>> proof;
 
-        void update(Blake2bHasher& h) const
-        {
-            MUTEX_INSPECTOR;
-            h.update(std::to_string(epoch));
-            h.update(base_root.container);
-            for (auto& z : proof)
-                z->update(h);
-        }
         void pack(outBuffer& b) const final
         {
             MUTEX_INSPECTOR;

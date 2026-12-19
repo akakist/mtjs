@@ -119,7 +119,8 @@ ClientAliveCountMax 3
 - Все ноды стартуют с одинаковым genesis.
 - Часы синхронизированы (chrony/systemd-timesyncd).
 - Ноды видят друг друга через VPS-адреса.
-- Прогнаны: полный регресс, storage, Byzantine, 100k.
+- Прогнаны: полный регресс, storage, Byzantine, recovery, 100k.
 - Проверены сценарии падения/возврата нод и обрыва туннелей —
-  [recovery.md](recovery.md).
+  [recovery.md](recovery.md); автоматический сценарий —
+  `pipeline.sh --suite recovery`.
 - Faucet-сервис слушает RPC и умеет создавать/пополнять адреса.

@@ -11,17 +11,9 @@ namespace MsgData
         THASH_id getHash() const override { return hashPacked(); }
 
         BlockDiffValidateREQ(
-        //     const REF_getter<BlockAcceptedREQ> & ba,
-        // const std::vector<THASH_id> & _tx,
-        // const std::map<std::string, std::string> &_diffs,
-        // const std::set<std::string> &_deleted,
         const REF_getter<MsgData::attachment_data> &_att_data
 
     ): Base(msgid::BlockDiffValidateREQ), 
-            // blockAcceptedREQ(ba),
-            // tx_hashes(_tx),
-            // diffs(_diffs),
-            // deleted(_deleted),
             att_data(_att_data)
         {
 
@@ -32,12 +24,6 @@ namespace MsgData
             return new BlockDiffValidateREQ();
         }
         REF_getter<MsgData::attachment_data> att_data;
-        void update(Blake2bHasher& h) const
-        {
-    MUTEX_INSPECTOR;
-            att_data->update(h);
-
-        }
         void pack(outBuffer& b) const final
         {
     MUTEX_INSPECTOR;

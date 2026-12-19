@@ -16,21 +16,6 @@ namespace MsgData
         std::map<ADDRESS_id /*user*/, i128> stakes;
         bool enabled=true;
         TIME_mks create_time; // если now-create_time > 1 day && stake==0, then clean.
-        void update(Blake2bHasher& h) const
-        {
-            h.update(name_.container);
-            h.update(owner_address.addr);
-            h.update(bls_pk.serialize());
-            h.update(ed_pk);
-            h.update(ip);
-            for(auto& z: stakes)
-            {
-                h.update(z.first.addr);
-                h.update(z.second.str());
-            }
-            h.update(std::to_string(enabled));
-            h.update(create_time.str());
-        }
 
 
     };
@@ -68,16 +53,6 @@ namespace MsgData
           
         }
 
-        void update(Blake2bHasher& h) const
-        {
-            MUTEX_INSPECTOR;
-            
-            for(auto& z: container)
-            {
-                h.update(z.first.container);
-                z.second.update(h);
-            }
-        }
 
         void pack(outBuffer& b) const final
         {

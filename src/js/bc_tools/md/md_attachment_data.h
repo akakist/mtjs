@@ -7,19 +7,6 @@
 struct EmitNode {
     std::vector<std::pair<std::string,std::string>> emits;                    // события на этом уровне
     std::map<std::string, EmitNode> children;          // дочерние узлы
-    void update(Blake2bHasher &b) const
-    {
-        for(auto &z:emits)
-        {
-            b.update(z.first);
-            b.update(z.second);
-        }
-        for(auto &z:children)
-        {
-            b.update(z.first);
-            z.second.update(b);
-        }
-    }
 };
 inline outBuffer & operator<< (outBuffer& b,const EmitNode &s)
 {
@@ -71,32 +58,6 @@ namespace MsgData
             b>>tx_hashes>>diffs>>deletes;
         }
 
-        void update(Blake2bHasher &h) const
-        {
-            blockRoot.update(h);
-            for(auto &z: fees)
-            {
-                h.update(z.first.addr);
-                h.update(std::to_string(z.second));
-            }
-            for(auto &z: rewards)
-            {
-                h.update(z.first.container);
-                h.update(std::to_string(z.second));
-            }
-            for(auto& t: tx_hashes)
-            {
-                h.update(t.container);
-            }
-            for(auto& t:diffs)
-            {
-                h.update(t.first);
-                h.update(t.second);
-            }
-            for(auto& z:deletes)
-                h.update(z);
-
-        }
     };
 
 

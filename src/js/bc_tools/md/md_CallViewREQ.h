@@ -11,13 +11,6 @@ namespace MsgData
         std::string view;          // имя view
         std::string params_json;   // JSON-строка (nlohmann — на стороне GrainReader)
         time_t timeout_sec = 5;
-        void update(Blake2bHasher& h) const
-        {
-            h.update(contract.container);
-            h.update(view);
-            h.update(params_json);
-            h.update(std::to_string(timeout_sec));
-        }
         void pack(outBuffer& b) const final
         {
             Base::pack(b);

@@ -50,12 +50,6 @@ namespace MsgData
 
             doc=yyjson_read(tx_body.data(),tx_body.size(),0);
         }
-        void update(Blake2bHasher &h) const
-        {
-            MUTEX_INSPECTOR;
-            // throw CommonError("unimpl");
-            h.update(tx_body);
-        }
         std::optional<std::string> getNonce(int64_t & nonce)
         {
             if(!doc)

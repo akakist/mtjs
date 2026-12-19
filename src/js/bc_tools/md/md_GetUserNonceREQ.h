@@ -13,11 +13,6 @@ namespace MsgData
         }
         ADDRESS_id user_address;
         std::string rnd;
-        void update(Blake2bHasher& h) const
-        {
-            h.update(user_address.addr);
-            h.update(rnd);
-        }
 
         void pack(outBuffer& b) const final
         {

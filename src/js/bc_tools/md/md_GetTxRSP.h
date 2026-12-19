@@ -20,15 +20,6 @@ namespace MsgData
         // HB this response belongs to; needed to collect empty answers per slot.
         THASH_id hb_hash;
         std::vector<REF_getter<MsgData::TX>>  trs;
-        void update(Blake2bHasher& h) const
-        {
-            h.update(hb_hash.container);
-            for(auto& z:trs )
-            {
-                h.update(z->tx_body);
-
-            }
-        }
 
         void pack(outBuffer& b) const final
         {

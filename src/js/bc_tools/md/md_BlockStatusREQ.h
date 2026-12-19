@@ -24,9 +24,6 @@ namespace MsgData
             o>>value;
 
         }
-        void update(Blake2bHasher& h)const {
-            h.update(std::to_string(value));
-        }
     };
     // Единая шина статуса: мапы агрегированных сертов по вариантам.
     // Ходит broadcast'ом (NodeMsg), ответы — отдельные события по route.

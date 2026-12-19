@@ -19,16 +19,6 @@ struct GetAddressInfoRSP: public Base, public rsp_status  {
     i128 balance = i128(0);
     int64_t nonce = 0;
     std::vector<KeyInfo> keys;
-    void update(Blake2bHasher& h) const {
-        update_status(h);
-        h.update(balance.str());
-        h.update(std::to_string(nonce));
-        for (auto& k : keys) {
-            h.update(std::to_string(k.id));
-            h.update(std::to_string(k.type));
-            h.update(k.keybuffer);
-        }
-    }
     void pack(outBuffer& b) const final { Base::pack(b); pack_status(b);  b <<  balance << nonce << keys; }
     void unpack(inBuffer& b) final { Base::unpack(b); unpack_status(b); b  >>  balance >> nonce >> keys; }
     static Base* construct() { return new GetAddressInfoRSP(); }

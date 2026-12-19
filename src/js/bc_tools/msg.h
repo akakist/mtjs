@@ -11,13 +11,6 @@ struct instruction_report
     int err_code;
     std::string err_str;
     std::vector<std::string>  logMsgs;
-    void update(Blake2bHasher &h) const
-    {
-        h.update(std::to_string(err_code));
-        h.update(err_str);
-        for(auto &s: logMsgs)
-            h.update(s);
-    }
 };
 
 inline outBuffer & operator<< (outBuffer& b,const instruction_report &s)
@@ -35,15 +28,6 @@ struct transaction_report
     int err_code;
     std::string err_str;
     std::map<int, instruction_report> instruction_reports;
-    void update(Blake2bHasher &h) const
-    {
-        h.update(std::to_string(err_code));
-        h.update(err_str);
-        for(auto& z: instruction_reports)
-        {
-            z.second.update(h);
-        }
-    }
 };
 inline outBuffer & operator<< (outBuffer& b,const transaction_report &s)
 {
@@ -94,6 +78,7 @@ namespace msgid
         AbortOffer,
         AbortTargetRSP,
         AbortTargetCERT,
+        GetRoundREQ,
     };
 
 }

@@ -245,6 +245,7 @@ bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
         if(new_pb.valid())
         {
             prev_block=new_pb;
+            last_block_commit_time=iUtils->getNow();
             hb_lock_clear("sync");
             l_blocks.clear();
             block_meta.clear();

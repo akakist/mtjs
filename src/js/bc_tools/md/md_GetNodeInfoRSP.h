@@ -21,17 +21,6 @@ namespace MsgData
         int64_t last_update = 0;
         i128 full_stake = i128(0);
         std::map<ADDRESS_id, i128> stakes;
-        void update(Blake2bHasher& h) const
-        {
-            update_status(h);
-            h.update(name.container);
-            h.update(owner.addr);
-            h.update(ed_pk); h.update(bls_pk); h.update(ip);
-            h.update(enabled ? "1" : "0");
-            h.update(std::to_string(last_update));
-            h.update(full_stake.str());
-            for(auto& z: stakes) { h.update(z.first.addr); h.update(z.second.str()); }
-        }
         void pack(outBuffer& b) const final
         {
             Base::pack(b);

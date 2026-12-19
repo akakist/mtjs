@@ -68,7 +68,7 @@ reference. Every node executes the same inputs and reaches the same state root.
 - [docs/grain/quickstart.md](docs/grain/quickstart.md) — local development
   quickstart.
 - [docs/grain/faucet.md](docs/grain/faucet.md) — faucet RPC design.
-- [docs/grain/recovery.md](docs/grain/recovery.md) — draft round recovery design.
+- [docs/grain/recovery.md](docs/grain/recovery.md) — round recovery after node outages (implemented base + test).
 - [GRAIN.md](GRAIN.md) — what Grain is (EN) / [GRAIN-ru.md](GRAIN-ru.md) (RU).
 - [GRAIN-trust-en.md](GRAIN-trust-en.md) — the business case.
 - [AGENTS.md](AGENTS.md) — how work is done here: build, conventions, lessons
@@ -79,7 +79,7 @@ reference. Every node executes the same inputs and reaches the same state root.
 
 The node runs a stable 10-node test cluster; the active consensus is v2.
 Closed-testnet preparation is in progress. Known blockers are tracked in
-[AGENTS.md](AGENTS.md) and [CONSENSUS-V2.md](CONSENSUS-V2.md): round recovery
-after node outages, leader-equivocation slashing, committee/meta migration to
-the previous certificate, old-handler removal, and P1 network/deserialization
-hardening.
+[AGENTS.md](AGENTS.md) and [CONSENSUS-V2.md](CONSENSUS-V2.md): full durable
+round recovery (basic get-round fetch and test are in place), leader-equivocation
+slashing, committee/meta migration to the previous certificate, old-handler
+removal, and P1 network/deserialization hardening.

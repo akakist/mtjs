@@ -20,17 +20,6 @@ namespace MsgData
         uint32_t leader_ed_key_id = 0;
         std::string leader_sig;         // Ed25519 over getSignHash()
 
-        void update(Blake2bHasher& h) const
-        {
-            h.update(blockStartCERT_hash.container);
-            if(hb.valid())
-                h.update(hb->getHash().container);
-            h.update(txs_hash.container);
-            for(auto &z : slash_evidence)
-                h.update(z.container);
-            h.update(leader.container);
-            h.update(std::to_string(leader_ed_key_id));
-        }
 
         void packContent(outBuffer& b) const
         {

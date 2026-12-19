@@ -15,11 +15,6 @@ namespace MsgData
         // Связку с раундом задаёт оффер: PushOffer { hb_hash, txs_hash }.
         std::vector<REF_getter<MsgData::TX> > txs;
 
-        void update(Blake2bHasher& h) const
-        {
-            for(auto& z: txs)
-                z->update(h);      // штатный хеш TX
-        }
         void pack(outBuffer& b) const final
         {
             Base::pack(b);

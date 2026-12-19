@@ -15,12 +15,6 @@ namespace MsgData
         }
         i128 balance;
         int64_t nonce;
-        void update(Blake2bHasher& h) const
-        {
-            update_status(h);
-            h.update(balance.str());
-            h.update(std::to_string(nonce));
-        }
 
         void pack(outBuffer& b) const final
         {

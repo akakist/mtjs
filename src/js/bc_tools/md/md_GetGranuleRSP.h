@@ -15,12 +15,6 @@ namespace MsgData
         }
         bool stale = false;     // true — из stale_cache (этап 2)
         std::string body;       // тело гранулы (бинарный)
-        void update(Blake2bHasher& h) const
-        {
-            update_status(h);
-            h.update(stale ? "1" : "0");
-            h.update(body);
-        }
         void pack(outBuffer& b) const final
         {
             Base::pack(b);

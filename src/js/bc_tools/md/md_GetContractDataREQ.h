@@ -10,11 +10,6 @@ namespace MsgData
         GetContractDataREQ():Base(msgid::GetContractDataREQ) {}
         CONTRACT_id contract;
         CONTRACT_DATA_id key;
-        void update(Blake2bHasher& h) const
-        {
-            h.update(contract.container);
-            h.update(key.container);
-        }
         void pack(outBuffer& b) const final
         {
             Base::pack(b);

@@ -60,6 +60,14 @@ bool Node::Service::BlockDiffValidateREQ(const MsgData::BlockDiffValidateREQ* r,
     if(!r->att_data.valid())
         throw CommonError("BlockDiffValidateREQ: no att_data @#448");
     data_cache_add(r->att_data->getHash(),r->att_data.get());
+    // A non-committee node may receive the attachment after the votes.  Wake
+    // the validation alarm so apply_diffs gets another chance.  During state
+    // sync the normal sync path owns the DB/root, so do not run consensus here.
+    if(!sync_in_progress)
+    {
+        sendEvent(ServiceEnum::Timer,
+                  new timerEvent::ResetAlarm(timers::ALARM_VALIDATE_BLOCK_END,NULL,NULL,0.05,this));
+    }
 
     return true;
 }

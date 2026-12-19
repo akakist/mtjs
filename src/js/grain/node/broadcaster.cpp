@@ -1,10 +1,18 @@
 #include "nodeService.h"
 #include "tools_mt.h"
 
-/// Единственный живой путь броадкаста: нода отдаёт событие сервису BroadcasterTree,
-/// он строит дерево и рассылает SendToChild, а ноды получают полезную нагрузку
-/// как NodeMsgREQ. Старая реализация дерева прямо в ноде (make_broadcast_message_to_tree,
-/// SendToChild/SendToChildAck, handle_send_to_child) удалена как рудимент.
+void Node::Service::send_NodeMsg_direct(const REF_getter<MsgData::Base>& b, const std::string& ip)
+{
+    MUTEX_INSPECTOR;
+    if(!b.valid() || ip.empty())
+        return;
+    std::string msg=b->getBuffer();
+    auto signature=sign_ed(my_sk_ed,blake2b_hash(msg).container);
+    sendEvent(ip, ServiceEnum::Node,
+              new bcEvent::NodeMsgREQ(this_node_name, node_start_timestamp, seqId2++,
+                                       signature, msg, route_t()));
+}
+
 void Node::Service::broadcast_MsgEvent_via_broadcaster(const REF_getter<MsgData::Base>& b,  const TreeNode &tree)
 {
     MUTEX_INSPECTOR;

@@ -6,7 +6,6 @@ namespace MsgData
     {
         THASH_id getHash() const override { return hashPacked(); }
         GetStateREQ():Base(msgid::GetStateREQ) {}
-        void update(Blake2bHasher& h) const {}
         void pack(outBuffer& b) const final { Base::pack(b); }
         void unpack(inBuffer& b) final { Base::unpack(b); }
         static Base* construct() { return new GetStateREQ(); }

@@ -8,10 +8,6 @@ namespace MsgData
         THASH_id getHash() const override { return hashPacked(); }
         GetContractREQ():Base(msgid::GetContractREQ) {}
         CONTRACT_id contract;
-        void update(Blake2bHasher& h) const
-        {
-            h.update(contract.container);
-        }
         void pack(outBuffer& b) const final
         {
             Base::pack(b);

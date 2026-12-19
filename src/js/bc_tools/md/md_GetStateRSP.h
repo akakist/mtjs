@@ -19,19 +19,6 @@ namespace MsgData
         int64_t genesis_time = 0;
         int64_t chain_id = 0;
         std::string root_hash;   // текущий корень состояния (Merkle root)
-        void update(Blake2bHasher& h) const
-        {
-            update_status(h);
-            h.update(total_supply); h.update(total_stake);
-            h.update(std::to_string(account_count));
-            h.update(std::to_string(node_count));
-            h.update(std::to_string(contract_count));
-            h.update(std::to_string(tx_count));
-            h.update(std::to_string(block_height));
-            h.update(std::to_string(genesis_time));
-            h.update(std::to_string(chain_id));
-            h.update(root_hash);
-        }
         void pack(outBuffer& b) const final
         {
             Base::pack(b);

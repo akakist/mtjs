@@ -10,11 +10,6 @@ namespace MsgData
         std::string contract;
         std::string key;
         std::string value;
-        void update(Blake2bHasher& h) const
-        {
-            update_status(h);
-            h.update(contract); h.update(key); h.update(value);
-        }
         void pack(outBuffer& b) const final
         {
             Base::pack(b);

@@ -54,17 +54,6 @@ namespace MsgData
             
         }
 
-        void update(Blake2bHasher& h) const
-        {
-            MUTEX_INSPECTOR;
-            h.update(new_root_hash1.container);
-            h.update(att_data_hash.container);
-            h.update(offer_hash.container);
-            h.update(prev_root.container);
-            h.update(offer_cert_hash.container);
-           
-            heart_beat->update(h);
-        }
 
         void pack(outBuffer& b) const final
         {

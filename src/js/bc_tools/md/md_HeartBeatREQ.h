@@ -35,16 +35,6 @@ namespace MsgData
                     head_block_cert==a->head_block_cert;
         }
 
-        void update(Blake2bHasher& h) const
-        {
-            MUTEX_INSPECTOR;
-            h.update(prev_root_hash_1.container);
-            h.update(std::to_string(new_epoch));
-            h.update(block_timestamp.str());
-            h.update(std::to_string(round));
-            h.update(leader.container);
-            h.update(head_block_cert.container);
-        }
         void pack(outBuffer& b) const final
         {
             MUTEX_INSPECTOR;

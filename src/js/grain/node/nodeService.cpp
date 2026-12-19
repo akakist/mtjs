@@ -99,6 +99,9 @@ bool Node::Service::on_startService(const systemEvent::startService *)
         // sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(TIMER_BLOCK_STATUS, NULL, NULL, 0.2, this));
         sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(timers::TIMER_BLOCK_START, NULL, NULL, 0.05, this));
         prev_block=load_last_block(db_state.get());
+        // Zero means "ask the peers immediately after a restart"; normal
+        // commits update this timestamp.
+        last_block_commit_time=TIME_mks{};
         // Сверяем корневую гранулу ("") с корнем из last_block. Если они
         // расходятся, БД не согласована с закоммиченным блоком — это надо
         // видеть на старте, а не ловить через раунд.
@@ -747,6 +750,10 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
             return BlockStartREQ(static_cast<const MsgData::BlockStartREQ *>(msg.get()), m->node_signer, m->route);
         case msgid::GetTxREQ:
             return GetTxREQ(static_cast<const MsgData::GetTxREQ *>(msg.get()), m->node_signer, m->route);
+        case msgid::GetTxRSP:
+            return GetTxRSP(static_cast<const MsgData::GetTxRSP *>(msg.get()), m->node_signer, m->route);
+        case msgid::BlockStartRSP:
+            return BlockStartRSP(static_cast<const MsgData::BlockStartRSP *>(msg.get()), m->node_signer, m->route);
         case msgid::PushOfferREQ:
             return PushOfferREQ(static_cast<const MsgData::PushOfferREQ *>(msg.get()), m->node_signer, m->route);
         case msgid::TxCollection:
@@ -759,6 +766,8 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
             return true;
         case msgid::BlockDiffValidateREQ:
             return BlockDiffValidateREQ(static_cast<const MsgData::BlockDiffValidateREQ *>(msg.get()), m->node_signer, m->route);
+        case msgid::GetRoundREQ:
+            return GetRoundREQ(static_cast<const MsgData::GetRoundREQ *>(msg.get()), m->node_signer, m->route);
 
         default:
             throw CommonError("unjandled3 MsgData %s", msgName(msg->type));

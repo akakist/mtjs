@@ -31,7 +31,6 @@ namespace MsgData
         // v2: an abort block is carried as a normal (synthetic) BlockInfo plus
         // the abort-target certificate.  Normal blocks leave this null.
         REF_getter<AbortTargetCERT> abort_cert;
-        void update(Blake2bHasher& h) const;
         void pack(outBuffer& b) const final;
         void unpack(inBuffer& b) final;
 
@@ -64,17 +63,6 @@ inline void MsgData::ValidateBlockCERT::unpack(inBuffer &b)
     XPASS;
 }
 
-inline void MsgData::ValidateBlockCERT::update(Blake2bHasher &h) const
-{
-    blockInfo->update(h);
-    for (auto &z : node_validators)
-    {
-        h.update(z.first.container); h.update(std::to_string(z.second));
-    }
-    h.update(std::string(abort_cert.valid() ? "1" : "0"));
-    if(abort_cert.valid())
-        h.update(abort_cert->getHash().container);
-}
 
 inline outBuffer & operator<< (outBuffer& b,const REF_getter<MsgData::ValidateBlockCERT> &s)
 {

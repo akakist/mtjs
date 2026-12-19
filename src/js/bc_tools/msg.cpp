@@ -65,6 +65,7 @@ const char *msgName(int id)
     case msgid::AbortOffer: return "AbortOffer";
     case msgid::AbortTargetRSP: return "AbortTargetRSP";
     case msgid::AbortTargetCERT: return "AbortTargetCERT";
+    case msgid::GetRoundREQ: return "GetRoundREQ";
     default:
         return "unknown";
     }

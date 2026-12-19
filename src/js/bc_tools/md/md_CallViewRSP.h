@@ -9,12 +9,6 @@ namespace MsgData
         CallViewRSP():Base(msgid::CallViewRSP) { setError(msgcode::NOT_FOUND, "not found"); }
         bool error = false;        // view бросил исключение
         std::string result_json;   // JSON-строка результата (или errstr)
-        void update(Blake2bHasher& h) const
-        {
-            update_status(h);
-            h.update(error ? "1" : "0");
-            h.update(result_json);
-        }
         void pack(outBuffer& b) const final
         {
             Base::pack(b);

@@ -292,6 +292,9 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
                 rsp->key_id=*base_key_id;
                 rsp->sign(my_sk_bls);
                 broadcast_MsgEvent_via_broadcaster(rsp.get(),b.meta->tree_all_nodes);
+                // Keep our own vote locally even if the broadcast tree does
+                // not loop back; GetRoundREQ can then redistribute it.
+                ValidateBlockRSP(rsp.get(), this_node_name, route_t());
             }
             else
             {

@@ -211,7 +211,9 @@ is accepted. Different targets at one height are a fork.
 - A new leader must not create a new offer while an uncommitted offer for
   the same base already has block votes; it continues/rebroadcasts that
   offer. The candidate with the highest block-vote support is chosen
-  deterministically.
+  deterministically. Before offering on a stalled base it sends
+  `GetRoundREQ(prev_root, epoch)`, waits one second for peers to return the
+  active round, and continues that offer if it arrives.
 - If no block vote exists for the base, the new leader may offer a new block
   subject to the active-offer/target rules (and to a complete no-quorum
   abort not having been certified).
@@ -229,9 +231,11 @@ is accepted. Different targets at one height are a fork.
 - Removing `BlockStartREQ/RSP/CERT`, `PushOfferRSP/CERT` and the old
   `blockStartCERT_hash` field and handlers.
 - Attachments from leader only.
-- New leader continuation: current code blocks creation of a new offer when
-  block votes/offers are already local, but fetching and rebroadcasting a
-  known active offer when the new leader does not have it is still open.
+- New leader continuation: basic `GetRoundREQ(prev_root, epoch)` fetch and
+  rebroadcast of the active offer/TxCollection/votes/attachments is now
+  implemented; a leader probes and waits one second before creating a
+  conflicting offer. Remaining: durable incoming-vote journal, fetching an
+  offer when no live peer has it, and exhaustive edge-case tests.
 - Duplicate/cross-key vote records and the full durable evidence journal;
   the infinite CF currently stores the own block vote (BlockInfo) and own
   abort target, not every incoming vote.
@@ -243,8 +247,10 @@ is accepted. Different targets at one height are a fork.
   full split all-signed abort, 50% committee, delayed Byzantine vote,
   block-cert priority, stale abort, multiple abort targets, restart vote cache,
   sync of an abort target.
-- Round recovery after node outages/partitions is not implemented. Requirements
-  and the test matrix are in [docs/grain/recovery.md](docs/grain/recovery.md).
+- Round recovery after node outages/partitions has a basic implementation
+  (`GetRoundREQ`, leader probe/grace, attachment-triggered validation) and the
+  separate-process test `pipeline.sh --suite recovery`. Requirements, current
+  behavior and remaining gaps are in [docs/grain/recovery.md](docs/grain/recovery.md).
 - Observed regression issue: `chk-resurrect.js` can reach a block whose
   `apply_diffs` root differs on non-committee nodes and then stall; this
   appears to be the pre-existing contract/diff state issue, not a consensus

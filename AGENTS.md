@@ -14,6 +14,7 @@
   Рабочий каталог — `$HOME/mtjs-regress` (не `/tmp`: там tmpfs). Пайплайн сам
   синхронизирует `dist`, поднимает свежий кластер и убивает его по Ctrl-C.
 - Storage: `./pipeline.sh --suite storage`; византийские тесты: `--suite byz`;
+  восстановление раунда (10 отдельных процессов): `--suite recovery`;
   всё подряд: `--suite all`. Скрипт лежит в `src/js/ts/dist/pipeline.sh`
   (и копируется в `$HOME/mtjs-regress`), его можно запускать из MC.
 - Кластер вручную: только через `pipeline.sh`; старые `restart*.sh` — legacy
@@ -224,7 +225,7 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
 ## Тестовый пайплайн и византийские тесты
 
 - **Канонический запуск** — `src/js/ts/dist/pipeline.sh` (копируется в
-  `$HOME/mtjs-regress`): свежий кластер, suites `full`/`storage`/`byz`/`all`,
+  `$HOME/mtjs-regress`): свежий кластер, suites `full`/`storage`/`byz`/`recovery`/`all`,
   процесс-группы, `trap` на INT/TERM/EXIT. Ctrl-C или `kill` пайплайна убивает
   тест и весь кластер. `pipeline.sh stop/status` — для остаточной очистки.
 - **Сделано:** `byz/chk-byz-equivocation` — 100%-й комитет, n0 подписывает два

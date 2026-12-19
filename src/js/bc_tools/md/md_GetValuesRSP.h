@@ -9,11 +9,6 @@ namespace MsgData
         THASH_id getHash() const override { return hashPacked(); }
         GetValuesRSP():Base(msgid::GetValuesRSP) { setError(msgcode::NOT_FOUND, "not found"); }
         std::map<std::string, int64_t> fees;
-        void update(Blake2bHasher& h) const
-        {
-            update_status(h);
-            for(auto& z: fees) { h.update(z.first); h.update(std::to_string(z.second)); }
-        }
         void pack(outBuffer& b) const final
         {
             Base::pack(b);

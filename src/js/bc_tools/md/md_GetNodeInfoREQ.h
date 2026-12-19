@@ -8,10 +8,6 @@ namespace MsgData
         THASH_id getHash() const override { return hashPacked(); }
         GetNodeInfoREQ():Base(msgid::GetNodeInfoREQ) {}
         NODE_id node_name;
-        void update(Blake2bHasher& h) const
-        {
-            h.update(node_name.container);
-        }
         void pack(outBuffer& b) const final
         {
             Base::pack(b);

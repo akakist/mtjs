@@ -1,7 +1,7 @@
 #!/bin/bash
 # pipeline.sh — единственная точка запуска тестов MTJS.
 #
-#   ./pipeline.sh [--suite full|storage|byz|all] [--root DIR] [--list]
+#   ./pipeline.sh [--suite full|storage|byz|recovery|all] [--root DIR] [--list]
 #   ./pipeline.sh stop
 #   ./pipeline.sh status
 #
@@ -77,7 +77,7 @@ ACTION="run"
 
 usage() {
     cat <<EOF
-Usage: $0 [--suite full|storage|byz|all] [--root DIR] [--list]
+Usage: $0 [--suite full|storage|byz|recovery|all] [--root DIR] [--list]
        $0 stop
        $0 status
 
@@ -104,7 +104,7 @@ while [ $# -gt 0 ]; do
 done
 
 case "$SUITE" in
-    full|storage|byz|all) ;;
+    full|storage|byz|recovery|all) ;;
     *) echo "pipeline: неизвестный suite: $SUITE" >&2; exit 2 ;;
 esac
 
@@ -239,6 +239,7 @@ list_command() {
     printf '  %s\n' "${STORAGE_TESTS[@]}"
     echo "byz: ${#BYZ_TESTS[@]} tests"
     printf '  %s\n' "${BYZ_TESTS[@]}"
+    echo "recovery: 10 separate nodes, 4 crash/return"
 }
 
 case "$ACTION" in
@@ -368,6 +369,49 @@ run_test() {
     fi
 }
 
+run_script() {
+    local label="$1" script="$2" to="$3"
+    local log="$RUN_DIR/${label}-${script}.log"
+    echo "[$label] $script (timeout ${to}s)"
+
+    (
+        cd "$ROOT" || exit 1
+        exec env MTJS_BIN="$MTJS" MTJS_CLUSTER_LOG="$CURRENT_CLUSTER_LOG" \
+            setsid timeout --kill-after=5 "$to" bash "$script"
+    ) >"$log" 2>&1 &
+    TEST_PID=$!
+    TEST_PGID="$(ps -o pgid= -p "$TEST_PID" 2>/dev/null | tr -d ' ')"
+    [ -n "$TEST_PGID" ] && echo "$TEST_PGID" > "$ROOT/.test.pgid"
+
+    wait "$TEST_PID"
+    local rc=$?
+    terminate_group "$TEST_PGID"
+    TEST_PID=""
+    TEST_PGID=""
+    rm -f "$ROOT/.test.pgid"
+
+    if [ "$rc" -eq 0 ]; then
+        echo "[$label] OK $script"
+    else
+        echo "[$label] FAIL $script rc=$rc (log: $log)"
+        tail -10 "$log" 2>/dev/null || true
+        FAILED=$((FAILED + 1))
+    fi
+}
+
+run_recovery() {
+    # Recovery must start from a clean chain: an earlier suite may have left
+    # DBs with another genesis (e.g. the 100%-committee byzantine run).
+    rm -rf "$ROOT"/db "$ROOT"/db[0-9]* "$ROOT"/db*_cache
+    CURRENT_CLUSTER_LOG="$RUN_DIR/recovery-cluster.log"
+    ln -sfn "$CURRENT_CLUSTER_LOG" "$ROOT/cluster.log"
+    : > "$CURRENT_CLUSTER_LOG"
+    [ -f "$ROOT/b_run-node.js" ] || fail "нет $ROOT/b_run-node.js"
+    [ -f "$ROOT/recovery.sh" ] || fail "нет $ROOT/recovery.sh"
+    run_script recovery recovery.sh 300
+    rm -f "$CURRENT_CLUSTER_LOG"
+}
+
 run_full() {
     local t
     start_cluster full
@@ -383,6 +427,7 @@ run_storage() {
     for t in "${STORAGE_TESTS[@]}"; do
         case "$t" in
             storage/chk-tickets-100k.js) to=1800 ;;
+            storage/chk-sync.js) to=1200 ;;
             *) to=600 ;;
         esac
         run_test storage "$t" "$to"
@@ -417,10 +462,12 @@ case "$SUITE" in
     full) run_full ;;
     storage) run_storage ;;
     byz) run_byz ;;
+    recovery) run_recovery ;;
     all)
         run_full
         run_storage
         run_byz
+        run_recovery
         ;;
 esac
 

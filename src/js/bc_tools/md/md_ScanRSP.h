@@ -11,12 +11,6 @@ namespace MsgData
         THASH_id next_from;
         bool done = false;
         int64_t scanned = 0;
-        void update(Blake2bHasher& h) const {
-            for (auto& d : dbids) h.update(d.container);
-            h.update(next_from.container);
-            h.update(done ? "1" : "0");
-            h.update(std::to_string(scanned));
-        }
         void pack(outBuffer& b) const final { Base::pack(b); b<<dbids<<next_from<<done<<scanned; }
         void unpack(inBuffer& b) final { Base::unpack(b); b>>dbids>>next_from>>done>>scanned; }
         static Base* construct() { return new ScanRSP(); }

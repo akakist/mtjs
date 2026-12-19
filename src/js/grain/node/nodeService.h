@@ -39,6 +39,7 @@
 #include "md/md_BlockStatusREQ.h"
 #include "md/md_BlockStart.h"
 #include "md/md_Abort.h"
+#include "md/md_GetRound.h"
 
 #include "blockMeta.h"
 
@@ -169,6 +170,8 @@ namespace Node
 
         bool BlockDiffValidateREQ(const MsgData::BlockDiffValidateREQ* r, const NODE_id & src_node, const route_t& route);
 
+        bool GetRoundREQ(const MsgData::GetRoundREQ* r, const NODE_id & src_node, const route_t& route);
+
         bool BlockStartREQ(const MsgData::BlockStartREQ* r, const NODE_id & src_node, const route_t& route);
         bool BlockStartRSP(const MsgData::BlockStartRSP* r, const NODE_id & src_node, const route_t& route);
 
@@ -181,6 +184,7 @@ namespace Node
         // void mark_activity(const std::set<NODE_id>& alive_set, Rollback* roll, TIME_mks block_timestamp);
 
         void broadcast_MsgEvent_via_broadcaster(const REF_getter<MsgData::Base>& p,  const TreeNode &tree);
+        void send_NodeMsg_direct(const REF_getter<MsgData::Base>& p, const std::string& ip);
         void pass_NodeMsgRSP(const MsgData::Base *e,const route_t& r);
 
         bool BlockStartCERT(const MsgData::BlockStartCERT *r, const NODE_id &src_node, const route_t &route);
@@ -209,6 +213,12 @@ namespace Node
             bool pushOffer_replied=false;
             bool diff_applied = false;
             THASH_id diff_applied_hash;
+            // Round-recovery probe: set when this node requested the current
+            // unfinalized round from peers.  A leader waits one short grace
+            // before creating a conflicting offer.
+            bool round_recovery_probe=false;
+            TIME_mks round_recovery_since;
+            TIME_mks last_round_req;
             
         };
         _db_to_save db_to_save_Z;
@@ -217,6 +227,7 @@ namespace Node
         void ALARM_BLOCK_START_END();
         void ALARM_TX_DEBOUNCE();
         bool tx_quorum_reached(const THASH_id& hb_hash);
+        void request_round_state();
         bool byzantine_env(const char* name) const;
 
         // ── v2 abort by complete no-quorum proof ────────────────────────────
@@ -274,6 +285,10 @@ namespace Node
 
         /// Синк идёт: гейт для всех обработчиков консенсуса.
         std::atomic<bool> sync_in_progress{false};
+        // Local wall time of the last committed block.  Recovery probes must
+        // not use block_timestamp: a long 200-tx block starts long before it
+        // commits, and probing during normal execution creates a request storm.
+        TIME_mks last_block_commit_time;
         // следующий запрос синка — с since=0 (полное дерево).
         // Нужен, когда слияние по дельте не сходится: у клиента не хватает
         // старых ячеек, и сервер их больше не пришлёт (фильтр > since).

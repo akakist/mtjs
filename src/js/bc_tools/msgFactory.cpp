@@ -41,6 +41,7 @@
 #include "md/md_TxCollection.h"
 #include "md/md_BlockStart.h"
 #include "md/md_Abort.h"
+#include "md/md_GetRound.h"
 
 
 
@@ -92,4 +93,5 @@ MsgFactory::MsgFactory()
     registerMsg(msgid::AbortOffer, MsgData::AbortOffer::construct);
     registerMsg(msgid::AbortTargetRSP, MsgData::AbortTargetRSP::construct);
     registerMsg(msgid::AbortTargetCERT, MsgData::AbortTargetCERT::construct);
+    registerMsg(msgid::GetRoundREQ, MsgData::GetRoundREQ::construct);
 }

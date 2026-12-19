@@ -247,6 +247,9 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
     rq->sig.sign(my_sk_bls, b->getHash().container);
 
     broadcast_MsgEvent_via_broadcaster(rq.get(),mf->tree_all_nodes);
+    // Broadcast does not necessarily loop back to us (and a dead internal
+    // broadcast-tree node may hide it); keep our own vote locally too.
+    ValidateBlockRSP(rq.get(), this_node_name, route_t());
     // pass_NodeMsgRSP(rq.get(),poppedFrontRoute(route));
 
     {
@@ -362,6 +365,7 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
         sendEvent(ServiceEnum::BlockStreamer, new bcEvent::StreamBlock(ba, att, this));
 
     prev_block=ba;
+    last_block_commit_time=iUtils->getNow();
     if(!ba->abort_cert.valid())
         broadcast_MsgEvent_via_broadcaster(ba.get(), mf->tree_all_nodes);
     hb_lock_clear("commit");
@@ -567,6 +571,11 @@ void add_accepted(const REF_getter<MsgData::ValidateBlockRSP> &r,  const NODE_id
             return;
         }
     }
+    // A vote can be replayed (GetRoundREQ, retransmission, self-loopback).
+    // It is the same signature and stake, not a second vote: adding the
+    // signature to the aggregate again would corrupt it.
+    if(accepted[h]->node_validators.count(n))
+        return;
     accepted[h]->agg_sig.add(r->sig);
     accepted[h]->node_validators.insert({n, src_ver});
 }
@@ -770,10 +779,18 @@ void Node::Service::ALARM_VALIDATE_BLOCK_END()
             cand=bt.m_ValidateBlockCERT[winner_com]->blockInfo;
         if(cand.valid())
         {
-            bt.diff_applied=true;
-            bt.diff_applied_hash=cand->getHash();
-            apply_diffs(cand);
-            DBG(logNode("apply_diffs"));
+            if(data_cache_get(cand->att_data_hash).valid())
+            {
+                bt.diff_applied=true;
+                bt.diff_applied_hash=cand->getHash();
+                apply_diffs(cand);
+                DBG(logNode("apply_diffs"));
+            }
+            else
+            {
+                logNode("apply_diffs: waiting for attachment %s",
+                        cand->att_data_hash.str().c_str());
+            }
         }
     }
     // In v2 every validator votes, so the committee winner and the total

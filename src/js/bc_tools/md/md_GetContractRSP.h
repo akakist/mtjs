@@ -16,15 +16,6 @@ namespace MsgData
         std::string src;
         int64_t ttl = -1;            // ← новое
         int64_t update_time = 0;     // ← новое
-        void update(Blake2bHasher& h) const
-        {
-            update_status(h);
-            h.update(contract.container);
-            for (auto& o : owners) h.update(o.addr);
-            h.update(src);
-            h.update(std::to_string(ttl));
-            h.update(std::to_string(update_time));
-        }
         void pack(outBuffer& b) const final
         {
             Base::pack(b);
