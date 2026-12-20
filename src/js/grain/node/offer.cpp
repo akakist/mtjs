@@ -60,8 +60,8 @@ bool Node::Service::PushOfferREQ(const MsgData::PushOfferREQ *r, const NODE_id &
     auto &bt=l_blocks[prev_root_hash_Z()];
     bt.pushOfferREQ=r;
     bt.hb_0=r->hb;
-    bt.offers.insert({h, REF_getter<MsgData::PushOfferREQ>(r)});
-    persist_round_journal();
+    if(bt.offers.insert({h, REF_getter<MsgData::PushOfferREQ>(r)}).second)
+        persist_round_journal(true);
 
     // No offer certificate and no PushOfferRSP in v2: the signed offer itself
     // triggers execution on committee members.  Followers that lack the tx
@@ -354,8 +354,8 @@ void Node::Service::process_pending_offers()
         auto &bt=l_blocks[prev_root_hash_Z()];
         bt.pushOfferREQ=offer;
         bt.hb_0=hb;
-        bt.offers.insert({offer->getHash(), REF_getter<MsgData::PushOfferREQ>(offer)});
-        persist_round_journal();
+        if(bt.offers.insert({offer->getHash(), REF_getter<MsgData::PushOfferREQ>(offer)}).second)
+            persist_round_journal(true);
         if(mf->isMemberCommitte(this_node_name))
             process_offer(offer,hb);
         if(bt.processed || !mf->isMemberCommitte(this_node_name))

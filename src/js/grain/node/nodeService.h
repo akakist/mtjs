@@ -236,7 +236,7 @@ namespace Node
         bool byzantine_env(const char* name) const;
         bool RoundJournalREQ(const MsgData::RoundJournal* r, const NODE_id &src_node, const route_t& route);
         REF_getter<MsgData::RoundJournal> make_round_journal();
-        void persist_round_journal();
+        void persist_round_journal(bool force=false);
         void load_round_journal();
         void clear_round_journal();
         void refresh_round_pins(const REF_getter<MsgData::RoundJournal>& j);
@@ -328,6 +328,7 @@ namespace Node
         // dropping old buckets, so a stalled round never expires by wall time.
         std::set<std::string> round_pin;
         bool loading_round_journal=false;
+        TIME_mks last_round_journal_write;
         // Состояние, привязанное к конкретному hb (ключ — hb_hash).
         // Сюда постепенно переносим всё из l_blocks.
         struct hb_state_t {

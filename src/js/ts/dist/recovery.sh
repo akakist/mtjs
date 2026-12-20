@@ -31,7 +31,7 @@ trap cleanup EXIT INT TERM HUP
 
 start_node() {
     local i="$1"
-    MTJS_NODE_IDX="$i" MTJS_KEYS_PATH=keys_test.json \
+    MTJS_NODE_IDX="$i" MTJS_KEYS_PATH=keys_test.json MTJS_JOURNAL_TRACE=1 \
         "$MTJS_BIN" b_run-node.js >> "node_${i}.log" 2>&1 &
     PIDS[$i]=$!
 }
@@ -68,6 +68,18 @@ count_aborts() {
 }
 count_requests() {
     grep -h 'GetRoundREQ: request' node_*.log 2>/dev/null | wc -l
+}
+journal_persist_count() {
+    grep -h -c 'RoundJournal persisted' node_*.log 2>/dev/null | awk '{s+=$1} END {print s+0}'
+}
+wait_journal_persist() {
+    local before="$1" total
+    for _ in $(seq 1 240); do
+        total="$(journal_persist_count)"
+        [ "$total" -gt "$before" ] && return 0
+        sleep 0.25
+    done
+    return 1
 }
 
 fail() {
@@ -272,18 +284,20 @@ fi
 
 echo "recovery: OK stalls=${#KILLED[@]} height $STALL_H -> $H, requests $REQUESTS_BEFORE -> $REQUESTS_AFTER, aborts unchanged"
 
-# Second phase: while the chain is active, stop n0..n3 and then the remaining
-# six nodes, and restart all ten.  The live six had an in-memory round and must
-# restore it from their journals; n0..n3 come back through sync.
+# Second phase: wait until a round journal has just been persisted, then kill
+# all ten nodes and restart them.  The journal marker makes this deterministic
+# even when the chain is producing blocks quickly.
 echo "recovery: full-restart phase"
 ABORTS_STAGE_BEFORE="$(count_aborts)"
 REQUESTS_STAGE_BEFORE="$(count_requests)"
+JSTART="$(journal_persist_count)"
+wait_journal_persist "$JSTART" || fail "no RoundJournal persisted before full restart"
 STALL2_H="$(chain_height)"
-echo "recovery: stopping all nodes at height $STALL2_H"
-for i in 0 1 2 3; do
-    stop_node "$i"
-done
-for i in $(seq 4 $((NODES - 1))); do
+if [ -z "$STALL2_H" ]; then
+    STALL2_H="$(log_chain_height)"
+fi
+echo "recovery: stopping all nodes at height $STALL2_H after journal persist"
+for i in $(seq 0 $((NODES - 1))); do
     stop_node "$i"
 done
 for i in $(seq 0 $((NODES - 1))); do

@@ -707,7 +707,7 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
 #endif
     if(r->blockInfo->prev_root == prev_root_hash_Z()
        && r->blockInfo->heart_beat->new_epoch == epoch_current())
-        persist_round_journal();
+        persist_round_journal(r->node_validator == this_node_name);
 
     sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_VALIDATE_BLOCK_END,NULL,NULL,0.05,this));
 

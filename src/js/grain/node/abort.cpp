@@ -401,7 +401,7 @@ bool Node::Service::AbortOffer(const MsgData::AbortOffer* r, const NODE_id &src_
         st.target=r->target;
         st.evidence=r->evidence;
     }
-    persist_round_journal();
+    persist_round_journal(false);
     REF_getter<MsgData::AbortOffer> offer(r);
     sign_abort_target(offer);
     return true;
@@ -425,7 +425,7 @@ bool Node::Service::AbortTargetRSP(const MsgData::AbortTargetRSP* r, const NODE_
         return true;
     // Keep the signed RSP itself for restart/recovery, not only the aggregate.
     st.rsps[r->node_validator]=REF_getter<MsgData::AbortTargetRSP>(r);
-    persist_round_journal();
+    persist_round_journal(r->node_validator == this_node_name);
     if(st.nodes.count(r->node_validator))
         return true;
     st.nodes.insert({r->node_validator,r->key_id});

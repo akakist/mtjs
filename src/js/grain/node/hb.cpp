@@ -276,7 +276,7 @@ void Node::Service::ALARM_BLOCK_START_END()
     bt.pushOfferREQ=offer;
     data_cache_add(offer->getHash(),offer.get());
     bt.offers.insert({offer->getHash(), REF_getter<MsgData::PushOfferREQ>(offer)});
-    persist_round_journal();
+    persist_round_journal(true);
     broadcast_MsgEvent_via_broadcaster(offer.get(),mf->tree_all_nodes);
 
     // The leader executes its own offer immediately.  Followers execute on
@@ -436,10 +436,18 @@ REF_getter<MsgData::RoundJournal> Node::Service::make_round_journal()
     return j;
 }
 
-void Node::Service::persist_round_journal()
+void Node::Service::persist_round_journal(bool force)
 {
     MUTEX_INSPECTOR;
     if(loading_round_journal || !prev_block.valid())
+        return;
+    // Consensus-critical events (own vote/offer, own abort target) are forced.
+    // Incoming votes/evidence are coalesced: one snapshot per short interval,
+    // so a ten-node cluster does not issue ten synchronous journal writes per
+    // block for the same state.
+    const auto now=iUtils->getNow();
+    if(!force && last_round_journal_write.v
+       && (now-last_round_journal_write).v < 250000)
         return;
     auto j=make_round_journal();
     if(j->offers.empty() && j->votes.empty() && j->abort_offers.empty())
@@ -448,7 +456,8 @@ void Node::Service::persist_round_journal()
     {
         hour_cache_ensure();
         hour_cache.put_inf("round.journal", j->getBuffer());
-        if(getenv("MTJS_DATA_TRACE"))
+        last_round_journal_write=now;
+        if(getenv("MTJS_DATA_TRACE") || getenv("MTJS_JOURNAL_TRACE"))
             logNode("RoundJournal persisted epoch=%lld offers=%zu votes=%zu",
                     (long long)j->epoch, j->offers.size(), j->votes.size());
     }
@@ -542,7 +551,7 @@ bool Node::Service::RoundJournalREQ(const MsgData::RoundJournal* r, const NODE_i
     }
     loading_round_journal=was_loading;
     if(!was_loading)
-        persist_round_journal();
+        persist_round_journal(false);
     return true;
 }
 
@@ -579,7 +588,7 @@ void Node::Service::load_round_journal()
         loading_round_journal=false;
         // Persist the merged state (replayed votes/offers can have advanced it).
         journal_loaded_at=iUtils->getNow();
-        persist_round_journal();
+        persist_round_journal(true);
         logNode("RoundJournal loaded epoch=%lld offers=%zu votes=%zu abort=%zu",
                 (long long)j->epoch, j->offers.size(), j->votes.size(), j->abort_offers.size());
     }
