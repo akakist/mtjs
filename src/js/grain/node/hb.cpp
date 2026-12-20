@@ -275,6 +275,8 @@ void Node::Service::ALARM_BLOCK_START_END()
     }
     bt.pushOfferREQ=offer;
     data_cache_add(offer->getHash(),offer.get());
+    bt.offers.insert({offer->getHash(), REF_getter<MsgData::PushOfferREQ>(offer)});
+    persist_round_journal();
     broadcast_MsgEvent_via_broadcaster(offer.get(),mf->tree_all_nodes);
 
     // The leader executes its own offer immediately.  Followers execute on
@@ -314,6 +316,307 @@ void Node::Service::request_round_state()
             prev_root_hash_Z().str().c_str(), (long long)epoch_current());
 }
 
+static void add_unique_hash(std::set<std::string>& seen, std::vector<THASH_id>& out, const THASH_id& h)
+{
+    if(h.container.empty())
+        return;
+    if(seen.insert(h.container).second)
+        out.push_back(h);
+}
+
+void Node::Service::refresh_round_pins(const REF_getter<MsgData::RoundJournal>& j)
+{
+    MUTEX_INSPECTOR;
+    std::set<std::string> pins;
+    if(j.valid())
+    {
+        for(auto &h : j->tx_collections) pins.insert(h.container);
+        for(auto &h : j->slash_evidence) pins.insert(h.container);
+        for(auto &h : j->attachments) pins.insert(h.container);
+    }
+    round_pin.swap(pins);
+}
+
+REF_getter<MsgData::RoundJournal> Node::Service::make_round_journal()
+{
+    MUTEX_INSPECTOR;
+    REF_getter<MsgData::RoundJournal> j=new MsgData::RoundJournal();
+    if(!prev_block.valid())
+        return j;
+    j->prev_root=prev_root_hash_Z();
+    j->epoch=epoch_current();
+
+    std::set<std::string> offer_seen;
+    std::set<std::string> vote_seen;
+    std::set<std::string> abort_offer_seen;
+    std::set<std::string> abort_rsp_seen;
+    std::set<std::string> tx_seen, ev_seen, att_seen;
+
+    auto add_offer=[&](const REF_getter<MsgData::PushOfferREQ>& o)
+    {
+        if(!o.valid() || !o->hb.valid())
+            return;
+        if(o->hb->prev_root_hash_1 != j->prev_root || o->hb->new_epoch != j->epoch)
+            return;
+        if(!offer_seen.insert(o->getHash().container).second)
+            return;
+        j->offers.push_back(o);
+        add_unique_hash(tx_seen, j->tx_collections, o->txs_hash);
+        for(auto &h : o->slash_evidence)
+            add_unique_hash(ev_seen, j->slash_evidence, h);
+    };
+    auto add_vote=[&](const REF_getter<MsgData::ValidateBlockRSP>& v)
+    {
+        if(!v.valid() || !v->blockInfo.valid() || !v->blockInfo->heart_beat.valid())
+            return;
+        if(v->blockInfo->prev_root != j->prev_root
+           || v->blockInfo->heart_beat->prev_root_hash_1 != j->prev_root
+           || v->blockInfo->heart_beat->new_epoch != j->epoch)
+            return;
+        if(!vote_seen.insert(v->getHash().container).second)
+            return;
+        j->votes.push_back(v);
+        add_unique_hash(att_seen, j->attachments, v->blockInfo->att_data_hash);
+    };
+
+    auto bit=l_blocks.find(j->prev_root);
+    if(bit!=l_blocks.end())
+    {
+        auto &bt=bit->second;
+        for(auto &z : bt.offers)
+            add_offer(z.second);
+        if(bt.pushOfferREQ.valid())
+        {
+            add_offer(bt.pushOfferREQ);
+            if(bt.pushOfferREQ->hb.valid()
+               && bt.pushOfferREQ->hb->prev_root_hash_1 == j->prev_root
+               && bt.pushOfferREQ->hb->new_epoch == j->epoch)
+                j->active_offer_hash=bt.pushOfferREQ->getHash();
+        }
+    }
+
+    for(auto &nv : slash_votes)
+        for(auto &kv : nv.second)
+            for(auto &ev : kv.second)
+            {
+                if(ev.first != j->epoch)
+                    continue;
+                for(auto &hv : ev.second)
+                    add_vote(hv.second);
+            }
+
+    for(auto &as : abort_states)
+    {
+        auto &st=as.second;
+        if(!st.target.valid() || !st.evidence.valid())
+            continue;
+        if(st.target->prev_root != j->prev_root || st.target->new_epoch != j->epoch)
+            continue;
+        REF_getter<MsgData::AbortOffer> ao=new MsgData::AbortOffer();
+        ao->target=st.target;
+        ao->evidence=st.evidence;
+        if(abort_offer_seen.insert(ao->getHash().container).second)
+            j->abort_offers.push_back(ao);
+        for(auto &v : st.evidence->block_votes)
+        {
+            if(v.valid() && v->blockInfo.valid())
+                add_unique_hash(att_seen, j->attachments, v->blockInfo->att_data_hash);
+        }
+        for(auto &z : st.rsps)
+        {
+            auto &rsp=z.second;
+            if(!rsp.valid())
+                continue;
+            if(abort_rsp_seen.insert(rsp->getHash().container).second)
+                j->abort_target_rps.push_back(rsp);
+        }
+    }
+
+    refresh_round_pins(j);
+    return j;
+}
+
+void Node::Service::persist_round_journal()
+{
+    MUTEX_INSPECTOR;
+    if(loading_round_journal || !prev_block.valid())
+        return;
+    auto j=make_round_journal();
+    if(j->offers.empty() && j->votes.empty() && j->abort_offers.empty())
+        return;
+    try
+    {
+        hour_cache_ensure();
+        hour_cache.put_inf("round.journal", j->getBuffer());
+        if(getenv("MTJS_DATA_TRACE"))
+            logNode("RoundJournal persisted epoch=%lld offers=%zu votes=%zu",
+                    (long long)j->epoch, j->offers.size(), j->votes.size());
+    }
+    catch(std::exception &e)
+    {
+        logNode("RoundJournal persist error: %s", e.what());
+    }
+}
+
+void Node::Service::clear_round_journal()
+{
+    MUTEX_INSPECTOR;
+    if(hour_cache.opened())
+        hour_cache.erase_inf("round.journal");
+    round_pin.clear();
+}
+
+bool Node::Service::RoundJournalREQ(const MsgData::RoundJournal* r, const NODE_id &src_node, const route_t& route)
+{
+    MUTEX_INSPECTOR;
+    (void)src_node;
+    (void)route;
+    if(!r || !prev_block.valid())
+        return true;
+    if(r->prev_root != prev_root_hash_Z() || r->epoch != epoch_current())
+        return true;
+    REF_getter<MsgData::RoundJournal> j=const_cast<MsgData::RoundJournal*>(r);
+    refresh_round_pins(j);
+
+    const bool was_loading=loading_round_journal;
+    loading_round_journal=true;
+    try
+    {
+        // Votes first: ValidateBlockRSP verifies the signatures and sets the
+        // own-vote fence before an offer can trigger process_offer.
+        for(auto &v : j->votes)
+            if(v.valid())
+            {
+                ValidateBlockRSP(v.get(), v->node_validator, route_t());
+                if(v->node_validator == this_node_name && v->blockInfo.valid())
+                {
+                    // Set the fence only if ValidateBlockRSP actually stored
+                    // this own vote after verifying its signature.
+                    auto nit=slash_votes.find(this_node_name);
+                    if(nit!=slash_votes.end())
+                    {
+                        auto kit=nit->second.find(v->key_id);
+                        if(kit!=nit->second.end())
+                        {
+                            auto eit=kit->second.find(v->blockInfo->heart_beat->new_epoch);
+                            if(eit!=kit->second.end()
+                               && eit->second.count(v->blockInfo->getHash()))
+                                my_block_votes[j->epoch]=v->blockInfo->getHash();
+                        }
+                    }
+                }
+            }
+        for(auto &o : j->offers)
+            if(o.valid())
+                PushOfferREQ(o.get(), o->leader, route_t());
+        for(auto &ao : j->abort_offers)
+            if(ao.valid())
+                AbortOffer(ao.get(), NODE_id(), route_t());
+        for(auto &rsp : j->abort_target_rps)
+            if(rsp.valid())
+            {
+                AbortTargetRSP(rsp.get(), rsp->node_validator, route_t());
+                if(rsp->node_validator == this_node_name)
+                {
+                    auto ait=abort_states.find(rsp->target_hash);
+                    if(ait!=abort_states.end() && ait->second.rsps.count(this_node_name))
+                        signed_abort_targets[j->epoch]=rsp->target_hash;
+                }
+            }
+
+        auto &bt=l_blocks[prev_root_hash_Z()];
+        if(j->active_offer_hash.container.size())
+        {
+            auto oit=bt.offers.find(j->active_offer_hash);
+            if(oit!=bt.offers.end() && oit->second.valid() && oit->second->hb.valid())
+            {
+                bt.pushOfferREQ=oit->second;
+                bt.hb_0=oit->second->hb;
+            }
+        }
+    }
+    catch(...)
+    {
+        loading_round_journal=was_loading;
+        throw;
+    }
+    loading_round_journal=was_loading;
+    if(!was_loading)
+        persist_round_journal();
+    return true;
+}
+
+void Node::Service::load_round_journal()
+{
+    MUTEX_INSPECTOR;
+    if(!prev_block.valid())
+        return;
+    try
+    {
+        hour_cache_ensure();
+        std::string body;
+        if(!hour_cache.get_inf("round.journal", body) || body.empty())
+            return;
+        inBuffer in(body);
+        auto id=in.get_PN();
+        if(id!=msgid::RoundJournal)
+        {
+            logNode("RoundJournal: bad stored type %d", id);
+            hour_cache.erase_inf("round.journal");
+            return;
+        }
+        REF_getter<MsgData::Base> base=msgFactory.create(id);
+        base->unpack(in);
+        auto j=REF_getter<MsgData::RoundJournal>(static_cast<MsgData::RoundJournal*>(base.get()));
+        if(j->prev_root != prev_root_hash_Z() || j->epoch != epoch_current())
+        {
+            hour_cache.erase_inf("round.journal");
+            round_pin.clear();
+            return;
+        }
+        loading_round_journal=true;
+        RoundJournalREQ(j.get(), NODE_id(), route_t());
+        loading_round_journal=false;
+        // Persist the merged state (replayed votes/offers can have advanced it).
+        journal_loaded_at=iUtils->getNow();
+        persist_round_journal();
+        logNode("RoundJournal loaded epoch=%lld offers=%zu votes=%zu abort=%zu",
+                (long long)j->epoch, j->offers.size(), j->votes.size(), j->abort_offers.size());
+    }
+    catch(std::exception &e)
+    {
+        loading_round_journal=false;
+        logNode("RoundJournal load error: %s", e.what());
+    }
+}
+
+void Node::Service::promote_round_cache_pins()
+{
+    MUTEX_INSPECTOR;
+    if(round_pin.empty() || !hour_cache.opened())
+        return;
+    for(auto &h : round_pin)
+    {
+        std::string body;
+        if(hour_cache.get_current(h, body))
+            continue;
+        if(!hour_cache.get_any(h, body))
+        {
+            if(getenv("MTJS_DATA_TRACE"))
+                logNode("cache pin: missing %s", h.c_str());
+            continue;
+        }
+        try
+        {
+            hour_cache.put(h, body);
+        }
+        catch(std::exception &e)
+        {
+            logNode("cache pin: promote %s failed: %s", h.c_str(), e.what());
+        }
+    }
+}
+
 bool Node::Service::GetRoundREQ(const MsgData::GetRoundREQ* r, const NODE_id &src_node, const route_t& route)
 {
     MUTEX_INSPECTOR;
@@ -343,58 +646,20 @@ bool Node::Service::GetRoundREQ(const MsgData::GetRoundREQ* r, const NODE_id &sr
         return true;
     }
     auto &bt=l_blocks[base];
-    logNode("GetRoundREQ: answer from=%s base=%s epoch=%lld",
-            src_node.container.c_str(), base.str().c_str(), (long long)ep);
+    (void)bt;
+    auto j=make_round_journal();
+    const bool committee=mf->isMemberCommitte(src_node);
+    logNode("GetRoundREQ: answer from=%s base=%s epoch=%lld committee=%d offers=%zu votes=%zu",
+            src_node.container.c_str(), base.str().c_str(), (long long)ep,
+            (int)committee, j->offers.size(), j->votes.size());
 
-    // Active offer and its content-addressed bodies/evidence.  Answering the
-    // requester directly avoids the broadcast-tree hole left by an offline
-    // internal node (the requester may be behind it, but it still reaches us).
-    if(bt.pushOfferREQ.valid())
+    // Heavy bodies first, journal last.  On the receiver the journal triggers
+    // processing/voting; by then attachments, tx collections and evidence are
+    // already in its cache.  Committee members need the offer bodies to
+    // execute/commit; non-committee members only need the diffs to apply.
+    for(auto &h : j->attachments)
     {
-        send_NodeMsg_direct(bt.pushOfferREQ.get(), *ip);
-        if(!bt.pushOfferREQ->txs_hash.container.empty())
-        {
-            auto tv=data_cache_get(bt.pushOfferREQ->txs_hash);
-            if(tv.valid())
-                send_NodeMsg_direct(tv.get(), *ip);
-        }
-        for(auto &eh : bt.pushOfferREQ->slash_evidence)
-        {
-            auto ev=data_cache_get(eh);
-            if(ev.valid())
-                send_NodeMsg_direct(ev.get(), *ip);
-        }
-    }
-
-    // Current-round votes and the attachments they refer to.  Votes are sent
-    // after attachments, so a non-committee node can apply the diff on the
-    // first alarm instead of seeing a missing attachment.
-    std::set<THASH_id> vote_hashes, att_hashes;
-    std::vector<REF_getter<MsgData::ValidateBlockRSP>> votes;
-    for(auto &nv : slash_votes)
-        for(auto &kv : nv.second)
-            for(auto &ev : kv.second)
-            {
-                if(ev.first != ep)
-                    continue;
-                for(auto &hv : ev.second)
-                {
-                    auto &v=hv.second;
-                    if(!v.valid() || !v->blockInfo.valid() || !v->blockInfo->heart_beat.valid())
-                        continue;
-                    if(v->blockInfo->prev_root != base
-                       || v->blockInfo->heart_beat->prev_root_hash_1 != base
-                       || v->blockInfo->heart_beat->new_epoch != ep)
-                        continue;
-                    if(vote_hashes.insert(v->getHash()).second)
-                        votes.push_back(v);
-                    if(!v->blockInfo->att_data_hash.container.empty())
-                        att_hashes.insert(v->blockInfo->att_data_hash);
-                }
-            }
-    for(auto &ah : att_hashes)
-    {
-        auto av=data_cache_get(ah);
+        auto av=data_cache_get(h);
         auto *att=dynamic_cast<MsgData::attachment_data*>(av.get());
         if(!att)
             continue;
@@ -402,23 +667,22 @@ bool Node::Service::GetRoundREQ(const MsgData::GetRoundREQ* r, const NODE_id &sr
             new MsgData::BlockDiffValidateREQ(REF_getter<MsgData::attachment_data>(att));
         send_NodeMsg_direct(ar.get(), *ip);
     }
-    for(auto &v : votes)
-        send_NodeMsg_direct(v.get(), *ip);
-
-    // If a no-quorum decision is already in progress, let the requester see
-    // the same target/evidence and sign it too.
-    for(auto &as : abort_states)
+    if(committee)
     {
-        auto &st=as.second;
-        if(!st.target.valid() || !st.evidence.valid())
-            continue;
-        if(st.target->prev_root != base || st.target->new_epoch != ep)
-            continue;
-        REF_getter<MsgData::AbortOffer> ao=new MsgData::AbortOffer();
-        ao->target=st.target;
-        ao->evidence=st.evidence;
-        send_NodeMsg_direct(ao.get(), *ip);
+        for(auto &h : j->slash_evidence)
+        {
+            auto ev=data_cache_get(h);
+            if(ev.valid())
+                send_NodeMsg_direct(ev.get(), *ip);
+        }
+        for(auto &h : j->tx_collections)
+        {
+            auto tv=data_cache_get(h);
+            if(tv.valid())
+                send_NodeMsg_direct(tv.get(), *ip);
+        }
     }
+    send_NodeMsg_direct(j.get(), *ip);
     return true;
 }
 

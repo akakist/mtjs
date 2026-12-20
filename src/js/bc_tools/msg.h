@@ -79,6 +79,7 @@ namespace msgid
         AbortTargetRSP,
         AbortTargetCERT,
         GetRoundREQ,
+        RoundJournal,
     };
 
 }

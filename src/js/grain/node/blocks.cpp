@@ -246,10 +246,10 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
     rq->key_id=*base_key_id;
     rq->sig.sign(my_sk_bls, b->getHash().container);
 
-    broadcast_MsgEvent_via_broadcaster(rq.get(),mf->tree_all_nodes);
-    // Broadcast does not necessarily loop back to us (and a dead internal
-    // broadcast-tree node may hide it); keep our own vote locally too.
+    // Keep our own vote locally (and persist it through the journal) before
+    // it reaches peers; a dead internal broadcast-tree node may hide loopback.
     ValidateBlockRSP(rq.get(), this_node_name, route_t());
+    broadcast_MsgEvent_via_broadcaster(rq.get(),mf->tree_all_nodes);
     // pass_NodeMsgRSP(rq.get(),poppedFrontRoute(route));
 
     {
@@ -451,6 +451,7 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
     hb_blocks.erase(ba->blockInfo->heart_beat->getHash());
     l_blocks.clear();
     block_meta.clear();
+    clear_round_journal();
     // tx_sent удалён: см. комментарий в hb.cpp
 
     for (auto &z : att->tx_hashes)
@@ -704,6 +705,10 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
         
     }
 #endif
+    if(r->blockInfo->prev_root == prev_root_hash_Z()
+       && r->blockInfo->heart_beat->new_epoch == epoch_current())
+        persist_round_journal();
+
     sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_VALIDATE_BLOCK_END,NULL,NULL,0.05,this));
 
     XPASS;

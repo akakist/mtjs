@@ -142,6 +142,7 @@ bool Node::Service::on_startService(const systemEvent::startService *)
 
         }
     }
+    load_round_journal();
 
     for (auto &z : rpc_addr)
     {
@@ -768,6 +769,8 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
             return BlockDiffValidateREQ(static_cast<const MsgData::BlockDiffValidateREQ *>(msg.get()), m->node_signer, m->route);
         case msgid::GetRoundREQ:
             return GetRoundREQ(static_cast<const MsgData::GetRoundREQ *>(msg.get()), m->node_signer, m->route);
+        case msgid::RoundJournal:
+            return RoundJournalREQ(static_cast<const MsgData::RoundJournal *>(msg.get()), m->node_signer, m->route);
 
         default:
             throw CommonError("unjandled3 MsgData %s", msgName(msg->type));

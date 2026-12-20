@@ -40,6 +40,7 @@
 #include "md/md_BlockStart.h"
 #include "md/md_Abort.h"
 #include "md/md_GetRound.h"
+#include "md/md_RoundJournal.h"
 
 #include "blockMeta.h"
 
@@ -201,6 +202,10 @@ namespace Node
             REF_getter<MsgData::BlockStartCERT> blockStartCERT = nullptr;
 
             REF_getter<MsgData::PushOfferREQ> pushOfferREQ = nullptr;
+            // Every valid offer seen for this (prev_root, epoch).  The active
+            // pointer above is only the one currently being executed; the
+            // journal must retain competing offers for recovery/evidence.
+            std::map<THASH_id, REF_getter<MsgData::PushOfferREQ>> offers;
             bool pushOfferCERT_sent=false;
             // один оффер = одно исполнение на (prev_root, round)
             bool processed=false;
@@ -229,6 +234,13 @@ namespace Node
         bool tx_quorum_reached(const THASH_id& hb_hash);
         void request_round_state();
         bool byzantine_env(const char* name) const;
+        bool RoundJournalREQ(const MsgData::RoundJournal* r, const NODE_id &src_node, const route_t& route);
+        REF_getter<MsgData::RoundJournal> make_round_journal();
+        void persist_round_journal();
+        void load_round_journal();
+        void clear_round_journal();
+        void refresh_round_pins(const REF_getter<MsgData::RoundJournal>& j);
+        void promote_round_cache_pins();
 
         // ── v2 abort by complete no-quorum proof ────────────────────────────
         struct abort_state_t
@@ -236,6 +248,7 @@ namespace Node
             REF_getter<MsgData::AbortTarget> target;
             REF_getter<MsgData::AbortEvidence> evidence;
             std::map<NODE_id,uint32_t> nodes;
+            std::map<NODE_id, REF_getter<MsgData::AbortTargetRSP>> rsps;
             blst_cpp::AggregateSignature agg_sig;
             bool cert_sent=false;
         };
@@ -285,6 +298,11 @@ namespace Node
 
         /// Синк идёт: гейт для всех обработчиков консенсуса.
         std::atomic<bool> sync_in_progress{false};
+        // Time at which a persisted round journal was loaded at startup.
+        // Abort creation waits one round so peers returning from the same
+        // crash can supply missing votes; otherwise a full restart can abort
+        // a round whose votes were still being exchanged.
+        TIME_mks journal_loaded_at;
         // Local wall time of the last committed block.  Recovery probes must
         // not use block_timestamp: a long 200-tx block starts long before it
         // commits, and probing during normal execution creates a request storm.
@@ -305,6 +323,11 @@ namespace Node
         // void sync_watchdog_stop();
 
         std::map<THASH_id,block_leader> l_blocks;
+        // Hashes of content-addressed bodies referenced by the active journal.
+        // cleanup_stale promotes them into the current cache bucket before
+        // dropping old buckets, so a stalled round never expires by wall time.
+        std::set<std::string> round_pin;
+        bool loading_round_journal=false;
         // Состояние, привязанное к конкретному hb (ключ — hb_hash).
         // Сюда постепенно переносим всё из l_blocks.
         struct hb_state_t {

@@ -459,6 +459,9 @@ void Node::Service::hour_cache_ensure()
 void Node::Service::cleanup_stale(int64_t now)
 {
     (void)now;
+    // Active-round bodies must survive wall-clock cache rotation.  Copy a
+    // pinned body into the current bucket before old buckets are dropped.
+    promote_round_cache_pins();
     if (hour_cache.opened()) hour_cache.cleanup();
     cleanup_slash_votes();
 }

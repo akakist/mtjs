@@ -269,6 +269,18 @@ void Node::Service::maybe_create_abort_offer()
     int64_t epoch=epoch_current();
     if(signed_abort_targets.count(epoch))
         return;
+    if(journal_loaded_at.v)
+    {
+        const auto age=(iUtils->getNow() - journal_loaded_at).v;
+        if(age < ROUND_DURATION)
+        {
+            const double wait_sec=(ROUND_DURATION - age) / 1000000.0;
+            sendEvent(ServiceEnum::Timer,
+                      new timerEvent::ResetAlarm(timers::ALARM_VALIDATE_BLOCK_END,
+                                                 NULL,NULL,wait_sec,this));
+            return;
+        }
+    }
 
     REF_getter<MsgData::AbortEvidence> ev=new MsgData::AbortEvidence();
     ev->prev_root=prev_root_hash_Z();
@@ -356,9 +368,10 @@ bool Node::Service::sign_abort_target(const REF_getter<MsgData::AbortOffer>& off
     rsp->node_validator=this_node_name;
     rsp->key_id=*kid;
     rsp->sign(my_sk_bls);
-    broadcast_MsgEvent_via_broadcaster(rsp.get(), mf->tree_all_nodes);
-    // Aggregate locally too (broadcast may not loop back to self).
+    // Aggregate locally first; AbortTargetRSP persists the journal entry before
+    // the signature reaches peers (broadcast may not loop back to self).
     AbortTargetRSP(rsp.get(), this_node_name, route_t());
+    broadcast_MsgEvent_via_broadcaster(rsp.get(), mf->tree_all_nodes);
     return true;
 }
 
@@ -388,6 +401,7 @@ bool Node::Service::AbortOffer(const MsgData::AbortOffer* r, const NODE_id &src_
         st.target=r->target;
         st.evidence=r->evidence;
     }
+    persist_round_journal();
     REF_getter<MsgData::AbortOffer> offer(r);
     sign_abort_target(offer);
     return true;
@@ -409,6 +423,9 @@ bool Node::Service::AbortTargetRSP(const MsgData::AbortTargetRSP* r, const NODE_
         return true;
     if(!r->verify(nd->get_bls_key(r->key_id)))
         return true;
+    // Keep the signed RSP itself for restart/recovery, not only the aggregate.
+    st.rsps[r->node_validator]=REF_getter<MsgData::AbortTargetRSP>(r);
+    persist_round_journal();
     if(st.nodes.count(r->node_validator))
         return true;
     st.nodes.insert({r->node_validator,r->key_id});

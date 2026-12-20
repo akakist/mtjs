@@ -57,6 +57,11 @@ ANCHOR=9
 chain_height() {
     node_height "$ANCHOR"
 }
+log_chain_height() {
+    grep -h '\[block\] epoch=' node_*.log 2>/dev/null \
+        | sed -E 's/.*\[block\] epoch=([0-9]+).*/\1/' \
+        | sort -n | tail -1
+}
 
 count_aborts() {
     grep -h 'abort: commit target' node_*.log 2>/dev/null | wc -l
@@ -92,10 +97,18 @@ wait_two_blocks() {
 }
 
 wait_stable() {
-    local quiet="${1:-8}" last="" stable=0 h
+    local quiet="${1:-8}" last="" stable=0 h use_log=0
     local n=$(( (quiet + 2) * 2 ))
     for _ in $(seq 1 "$n"); do
-        h="$(chain_height)"
+        if [ "$use_log" -eq 0 ]; then
+            h="$(chain_height)"
+            if [ -z "$h" ]; then
+                use_log=1
+                h="$(log_chain_height)"
+            fi
+        else
+            h="$(log_chain_height)"
+        fi
         if [ -n "$h" ] && [ "$h" = "$last" ]; then
             stable=$((stable + 1))
         else
@@ -114,6 +127,9 @@ wait_chain_resume() {
     local stalled="$1" h
     for _ in $(seq 1 360); do
         h="$(chain_height)"
+        if [ -z "$h" ]; then
+            h="$(log_chain_height)"
+        fi
         if [ -n "$h" ] && [ "$h" -gt "$stalled" ]; then
             return 0
         fi
@@ -255,3 +271,31 @@ if [ "$REQUESTS_AFTER" -le "$REQUESTS_BEFORE" ]; then
 fi
 
 echo "recovery: OK stalls=${#KILLED[@]} height $STALL_H -> $H, requests $REQUESTS_BEFORE -> $REQUESTS_AFTER, aborts unchanged"
+
+# Second phase: while the chain is active, stop n0..n3 and then the remaining
+# six nodes, and restart all ten.  The live six had an in-memory round and must
+# restore it from their journals; n0..n3 come back through sync.
+echo "recovery: full-restart phase"
+ABORTS_STAGE_BEFORE="$(count_aborts)"
+REQUESTS_STAGE_BEFORE="$(count_requests)"
+STALL2_H="$(chain_height)"
+echo "recovery: stopping all nodes at height $STALL2_H"
+for i in 0 1 2 3; do
+    stop_node "$i"
+done
+for i in $(seq 4 $((NODES - 1))); do
+    stop_node "$i"
+done
+for i in $(seq 0 $((NODES - 1))); do
+    start_node "$i"
+done
+wait_chain_resume "$STALL2_H" || fail "chain did not resume after full restart"
+wait_all_caught_up 180 || fail "not all nodes caught up after full restart"
+H="$(chain_height)"
+ABORTS_STAGE_AFTER="$(count_aborts)"
+REQUESTS_STAGE_AFTER="$(count_requests)"
+[ "$ABORTS_STAGE_AFTER" = "$ABORTS_STAGE_BEFORE" ] \
+    || fail "full restart created an abort (before=$ABORTS_STAGE_BEFORE after=$ABORTS_STAGE_AFTER)"
+LOADED="$(grep -h -c 'RoundJournal loaded' node_*.log 2>/dev/null | awk '{s+=$1} END {print s+0}')"
+[ "$LOADED" -gt 0 ] || fail "no node loaded a RoundJournal on full restart"
+echo "recovery: full restart OK height $STALL2_H -> $H, loaded journals=$LOADED, requests $REQUESTS_STAGE_BEFORE -> $REQUESTS_STAGE_AFTER, aborts $ABORTS_STAGE_BEFORE -> $ABORTS_STAGE_AFTER"

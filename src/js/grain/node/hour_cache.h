@@ -122,6 +122,13 @@ public:
             return false;
         return db->Get(rocksdb::ReadOptions(), infinite_cf, key, &body).ok();
     }
+    void erase_inf(const std::string &key)
+    {
+        if (!infinite_cf)
+            return;
+        rocksdb::Status s = db->Delete(rocksdb::WriteOptions(), infinite_cf, key);
+        (void)s;
+    }
 
     bool get(const std::string &hash, std::string &body)
     {
@@ -133,6 +140,24 @@ public:
             if (db->Get(rocksdb::ReadOptions(), cf, hash, &body).ok())
                 return true;
         }
+        return false;
+    }
+
+    // Pin support: the current bucket already holds a current copy.
+    bool get_current(const std::string &hash, std::string &body)
+    {
+        auto *cf = hour(now_hour(), false);
+        if (!cf) return false;
+        return db->Get(rocksdb::ReadOptions(), cf, hash, &body).ok();
+    }
+
+    // Pin support: look in every open bucket, including those already older
+    // than keep (a node may have been offline while the clock moved).
+    bool get_any(const std::string &hash, std::string &body)
+    {
+        for (auto &z : cfs)
+            if (db->Get(rocksdb::ReadOptions(), z.second, hash, &body).ok())
+                return true;
         return false;
     }
 

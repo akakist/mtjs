@@ -19,9 +19,9 @@
 - **[CONSENSUS.md](CONSENSUS.md)** — core protocol details (determinism,
   certificates, catch-up, storage, node keys and PoP). Its old
   `BlockStart`/`PushOffer` flow is superseded by `CONSENSUS-V2.md`.
-- **[docs/grain/recovery.md](docs/grain/recovery.md)** — implemented base
-  round recovery (`GetRoundREQ`) after node outages/partitions, plus remaining
-  gaps and the separate-process recovery test.
+- **[docs/grain/recovery.md](docs/grain/recovery.md)** — round recovery
+  (`GetRoundREQ`, `RoundJournal`, cache pinning) after node outages/partitions,
+  plus remaining gaps and the separate-process recovery test.
 
 ## Contracts and clients
 
