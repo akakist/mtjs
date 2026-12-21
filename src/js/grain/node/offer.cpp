@@ -58,14 +58,18 @@ bool Node::Service::PushOfferREQ(const MsgData::PushOfferREQ *r, const NODE_id &
 
     auto mf=getMetaFull();
     auto &bt=l_blocks[prev_root_hash_Z()];
-    bt.pushOfferREQ=r;
-    bt.hb_0=r->hb;
-    if(bt.offers.insert({h, REF_getter<MsgData::PushOfferREQ>(r)}).second)
+    // One height has one execution offer.  Keep every valid offer in bt.offers
+    // as evidence, but only the first one may become the active candidate.
+    const bool new_offer=bt.offers.insert({h, REF_getter<MsgData::PushOfferREQ>(r)}).second;
+    const bool active=activate_offer_for_execution(r);
+    if(new_offer)
         persist_round_journal(true);
 
     // No offer certificate and no PushOfferRSP in v2: the signed offer itself
     // triggers execution on committee members.  Followers that lack the tx
     // collection wait for TxCollectionREQ (which calls process_offer too).
+    if(!active)
+        return true;
     if(mf->isMemberCommitte(this_node_name))
     {
         if(r->txs_hash.container.empty())
@@ -87,6 +91,30 @@ bool Node::Service::PushOfferREQ(const MsgData::PushOfferREQ *r, const NODE_id &
         //     logNode("PushOfferREQ: tx collection %s not cached yet -> wait",
         //             r->txs_hash.str().c_str());
     }
+    return true;
+}
+
+bool Node::Service::activate_offer_for_execution(const REF_getter<MsgData::PushOfferREQ>& offer)
+{
+    MUTEX_INSPECTOR;
+    if(!offer.valid() || !offer->hb.valid())
+        return false;
+    auto &bt=l_blocks[prev_root_hash_Z()];
+    if(bt.pushOfferREQ.valid())
+    {
+        if(bt.pushOfferREQ->getHash()==offer->getHash())
+        {
+            if(!bt.hb_0.valid())
+                bt.hb_0=offer->hb;
+            return true;
+        }
+        logNode("PushOffer conflict: active=%s incoming=%s -> evidence only",
+                bt.pushOfferREQ->getHash().str().c_str(),
+                offer->getHash().str().c_str());
+        return false;
+    }
+    bt.pushOfferREQ=offer;
+    bt.hb_0=offer->hb;
     return true;
 }
 
@@ -154,9 +182,9 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
     b.pushOfferREQ=offer;
 
     auto &btc=l_blocks[prev_root_hash_Z()];
-    if(btc.processed)
+    if(btc.processed || btc.diff_applied)
     {
-        logNode("process_offer: already executed this round -> skip");
+        logNode("process_offer: already executed/applied this round -> skip");
         return;
     }
     
@@ -352,10 +380,16 @@ void Node::Service::process_pending_offers()
             continue;
         }
         auto &bt=l_blocks[prev_root_hash_Z()];
-        bt.pushOfferREQ=offer;
-        bt.hb_0=hb;
-        if(bt.offers.insert({offer->getHash(), REF_getter<MsgData::PushOfferREQ>(offer)}).second)
+        const bool new_offer=bt.offers.insert({offer->getHash(), REF_getter<MsgData::PushOfferREQ>(offer)}).second;
+        const bool active=activate_offer_for_execution(offer);
+        if(new_offer)
             persist_round_journal(true);
+        if(!active)
+        {
+            // Conflicting offer: retained as evidence, never executed.
+            it=pending_offers.erase(it);
+            continue;
+        }
         if(mf->isMemberCommitte(this_node_name))
             process_offer(offer,hb);
         if(bt.processed || !mf->isMemberCommitte(this_node_name))

@@ -171,7 +171,6 @@ namespace Node
 
         bool BlockDiffValidateREQ(const MsgData::BlockDiffValidateREQ* r, const NODE_id & src_node, const route_t& route);
 
-        bool GetRoundREQ(const MsgData::GetRoundREQ* r, const NODE_id & src_node, const route_t& route);
 
         bool BlockStartREQ(const MsgData::BlockStartREQ* r, const NODE_id & src_node, const route_t& route);
         bool BlockStartRSP(const MsgData::BlockStartRSP* r, const NODE_id & src_node, const route_t& route);
@@ -218,12 +217,18 @@ namespace Node
             bool pushOffer_replied=false;
             bool diff_applied = false;
             THASH_id diff_applied_hash;
-            // Round-recovery probe: set when this node requested the current
-            // unfinalized round from peers.  A leader waits one short grace
-            // before creating a conflicting offer.
-            bool round_recovery_probe=false;
-            TIME_mks round_recovery_since;
-            TIME_mks last_round_req;
+            // Periodic stage rebroadcasts: PushOffer before committee
+            // quorum, BlockCERT after it.  These are local timers; the payload
+            // is the already-signed object.
+            TIME_mks last_offer_broadcast;
+            TIME_mks last_cert_broadcast;
+            TIME_mks last_vote_broadcast;
+            THASH_id last_cert_broadcast_hash;
+            // A valid committee-quorum certificate received from a peer.  It
+            // is an intermediate proof (not finality) and must be repeated so
+            // nodes that missed the offer can apply the certified diff, vote,
+            // and later accept the full certificate.
+            REF_getter<MsgData::ValidateBlockCERT> stage_cert;
             
         };
         _db_to_save db_to_save_Z;
@@ -232,7 +237,6 @@ namespace Node
         void ALARM_BLOCK_START_END();
         void ALARM_TX_DEBOUNCE();
         bool tx_quorum_reached(const THASH_id& hb_hash);
-        void request_round_state();
         bool byzantine_env(const char* name) const;
         bool RoundJournalREQ(const MsgData::RoundJournal* r, const NODE_id &src_node, const route_t& route);
         REF_getter<MsgData::RoundJournal> make_round_journal();
@@ -268,6 +272,10 @@ namespace Node
         // would be lost by a node still committing block0).
         std::map<THASH_id, REF_getter<MsgData::PushOfferREQ>> pending_offers;
         void process_pending_offers();
+        // Select the single execution offer for the current height.  A
+        // conflicting offer is retained in bt.offers as evidence but never
+        // becomes the active execution candidate.
+        bool activate_offer_for_execution(const REF_getter<MsgData::PushOfferREQ>& offer);
         REF_getter<MsgData::AbortTarget> make_abort_target();
         bool verify_abort_evidence(const REF_getter<MsgData::AbortEvidence>& ev,
                                    const REF_getter<MsgData::AbortTarget>& target,
@@ -294,6 +302,10 @@ namespace Node
         REF_getter<MsgData::HeartBeatREQ> hb_lock_snapshot();
         void hb_lock_schedule(uint64_t token);
         void ALARM_VALIDATE_BLOCK_END();
+        void rebroadcast_round_stage();
+        void apply_certified_block(const REF_getter<MsgData::BlockInfo>& bi);
+        bool round_quorum(BlockMetaFull* mf, THASH_id& winner_com, bool& quorum_com,
+                          THASH_id& winner_all, bool& quorum_all);
 
 
         /// Синк идёт: гейт для всех обработчиков консенсуса.
@@ -303,6 +315,9 @@ namespace Node
         // crash can supply missing votes; otherwise a full restart can abort
         // a round whose votes were still being exchanged.
         TIME_mks journal_loaded_at;
+        // The committed head certificate is repeated so a node returning
+        // from an outage can start catch-up without a GetRoundREQ fanout.
+        TIME_mks last_head_cert_broadcast;
         // Local wall time of the last committed block.  Recovery probes must
         // not use block_timestamp: a long 200-tx block starts long before it
         // commits, and probing during normal execution creates a request storm.
@@ -426,6 +441,8 @@ namespace Node
         /// Проверка чужого серта блока по СВОЕМУ состоянию: подписи всех
         /// подписантов + кворум по стейкам, которые нода знает.
         bool verify_block_cert(const REF_getter<MsgData::ValidateBlockCERT>& c, BlockMetaFull* mf);
+        bool verify_block_cert_level(const REF_getter<MsgData::ValidateBlockCERT>& c,
+                                     BlockMetaFull* mf, bool* full, bool* committee);
 
         THASH_id prev_root_hash_Z()
         {

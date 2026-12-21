@@ -74,10 +74,10 @@ journal_persist_count() {
 }
 wait_journal_persist() {
     local before="$1" total
-    for _ in $(seq 1 240); do
+    for _ in $(seq 1 3000); do
         total="$(journal_persist_count)"
         [ "$total" -gt "$before" ] && return 0
-        sleep 0.25
+        sleep 0.02
     done
     return 1
 }
@@ -284,9 +284,10 @@ fi
 
 echo "recovery: OK stalls=${#KILLED[@]} height $STALL_H -> $H, requests $REQUESTS_BEFORE -> $REQUESTS_AFTER, aborts unchanged"
 
-# Second phase: wait until a round journal has just been persisted, then kill
-# all ten nodes and restart them.  The journal marker makes this deterministic
-# even when the chain is producing blocks quickly.
+# Second phase: freeze the live chain at a freshly persisted active round,
+# then kill all ten nodes and restart them.  The journal marker is polled at
+# 20ms; SIGSTOP all nodes immediately, then SIGKILL, so no block can commit
+# between the marker and the stop.
 echo "recovery: full-restart phase"
 ABORTS_STAGE_BEFORE="$(count_aborts)"
 REQUESTS_STAGE_BEFORE="$(count_requests)"
@@ -296,7 +297,11 @@ STALL2_H="$(chain_height)"
 if [ -z "$STALL2_H" ]; then
     STALL2_H="$(log_chain_height)"
 fi
-echo "recovery: stopping all nodes at height $STALL2_H after journal persist"
+echo "recovery: freezing all nodes at height $STALL2_H after journal persist"
+for i in $(seq 0 $((NODES - 1))); do
+    p="${PIDS[$i]:-}"
+    [ -n "$p" ] && kill -STOP "$p" 2>/dev/null || true
+done
 for i in $(seq 0 $((NODES - 1))); do
     stop_node "$i"
 done

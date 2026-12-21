@@ -64,6 +64,30 @@ bool Node::Service::GetTxREQ(const MsgData::GetTxREQ *r, const NODE_id &src_node
     // base/epoch; otherwise a tx sitting in its pool is delayed by whole blocks.
     if(!can_validate(r->hb))
         return true;
+    // Once a height has an active offer, a different HB from a newly rotated
+    // leader is not a second slot: refuse tx collection for it.  That leader
+    // then either receives the existing offer from periodic rebroadcasts or
+    // misses the slot; it must not gather tx quorum and create a split offer.
+    {
+        auto &bt=l_blocks[prev_root_hash_Z()];
+        if(bt.pushOfferREQ.valid() && bt.pushOfferREQ->hb.valid()
+           && r->hb->getHash()!=bt.pushOfferREQ->hb->getHash())
+        {
+            logNode("GetTxREQ: reject HB %s, active offer HB is %s",
+                    r->hb->getHash().str().c_str(),
+                    bt.pushOfferREQ->hb->getHash().str().c_str());
+            return true;
+        }
+        if(bt.stage_cert.valid() && bt.stage_cert->blockInfo.valid()
+           && bt.stage_cert->blockInfo->heart_beat.valid()
+           && r->hb->getHash()!=bt.stage_cert->blockInfo->heart_beat->getHash())
+        {
+            logNode("GetTxREQ: reject HB %s, stage cert HB is %s",
+                    r->hb->getHash().str().c_str(),
+                    bt.stage_cert->blockInfo->heart_beat->getHash().str().c_str());
+            return true;
+        }
+    }
     data_cache_add(r->hb->getHash(), r->hb.get());
 
     REF_getter<MsgData::GetTxRSP> tt=new MsgData::GetTxRSP();
@@ -134,6 +158,12 @@ void Node::Service::ALARM_BLOCK_START_END()
     if(!bt.hb_0.valid())
     {
         logNode("ALARM_BLOCK_START_END: no hb");
+        return;
+    }
+    if(!tx_quorum_reached(bt.hb_0->getHash()))
+    {
+        DBG(logNode("ALARM_BLOCK_START_END: wait tx quorum for hb=%s",
+                    bt.hb_0->getHash().str().c_str()));
         return;
     }
 
@@ -278,42 +308,12 @@ void Node::Service::ALARM_BLOCK_START_END()
     bt.offers.insert({offer->getHash(), REF_getter<MsgData::PushOfferREQ>(offer)});
     persist_round_journal(true);
     broadcast_MsgEvent_via_broadcaster(offer.get(),mf->tree_all_nodes);
+    bt.last_offer_broadcast=iUtils->getNow();
 
     // The leader executes its own offer immediately.  Followers execute on
     // PushOfferREQ/TxCollection; bt.processed prevents a second execution.
     if(mf->isMemberCommitte(this_node_name))
         process_offer(offer, bt.hb_0);
-}
-
-void Node::Service::request_round_state()
-{
-    MUTEX_INSPECTOR;
-    if(!prev_block.valid() || sync_in_progress)
-        return;
-    auto &bt=l_blocks[prev_root_hash_Z()];
-    auto now=iUtils->getNow();
-    if(!bt.round_recovery_probe)
-    {
-        bt.round_recovery_probe=true;
-        bt.round_recovery_since=now;
-    }
-    if(bt.last_round_req.v && (now - bt.last_round_req).v < 1000000)
-        return;
-    bt.last_round_req=now;
-    auto mf=getMetaFull();
-    REF_getter<MsgData::GetRoundREQ> rq=new MsgData::GetRoundREQ();
-    rq->prev_root=prev_root_hash_Z();
-    rq->new_epoch=epoch_current();
-    // Send directly to every validator: a dead node in the broadcast tree must
-    // not cut off the whole subtree during round recovery.
-    for(auto &z : mf->vne)
-    {
-        if(z.name==this_node_name || z.ip.empty())
-            continue;
-        send_NodeMsg_direct(rq.get(), z.ip);
-    }
-    logNode("GetRoundREQ: request base=%s epoch=%lld",
-            prev_root_hash_Z().str().c_str(), (long long)epoch_current());
 }
 
 static void add_unique_hash(std::set<std::string>& seen, std::vector<THASH_id>& out, const THASH_id& h)
@@ -458,8 +458,14 @@ void Node::Service::persist_round_journal(bool force)
         hour_cache.put_inf("round.journal", j->getBuffer());
         last_round_journal_write=now;
         if(getenv("MTJS_DATA_TRACE") || getenv("MTJS_JOURNAL_TRACE"))
+        {
             logNode("RoundJournal persisted epoch=%lld offers=%zu votes=%zu",
                     (long long)j->epoch, j->offers.size(), j->votes.size());
+            // Recovery tests freeze the live chain exactly at this marker.
+            // Without an explicit flush a redirected stdout can hold the line
+            // for seconds, long after the round has moved on.
+            fflush(stdout);
+        }
     }
     catch(std::exception &e)
     {
@@ -515,9 +521,31 @@ bool Node::Service::RoundJournalREQ(const MsgData::RoundJournal* r, const NODE_i
                     }
                 }
             }
-        for(auto &o : j->offers)
-            if(o.valid())
+        // Replay the stored active offer first: on a local reload that is
+        // the offer chosen before the restart, and offering it first preserves
+        // the one-offer lock instead of letting hash order pick a different
+        // candidate.
+        {
+            std::vector<REF_getter<MsgData::PushOfferREQ> > replay;
+            replay.reserve(j->offers.size());
+            REF_getter<MsgData::PushOfferREQ> active;
+            if(j->active_offer_hash.container.size())
+            {
+                for(auto &o: j->offers)
+                    if(o.valid() && o->getHash()==j->active_offer_hash)
+                    {
+                        active=o;
+                        break;
+                    }
+            }
+            if(active.valid())
+                replay.push_back(active);
+            for(auto &o: j->offers)
+                if(o.valid() && (!active.valid() || o->getHash()!=active->getHash()))
+                    replay.push_back(o);
+            for(auto &o : replay)
                 PushOfferREQ(o.get(), o->leader, route_t());
+        }
         for(auto &ao : j->abort_offers)
             if(ao.valid())
                 AbortOffer(ao.get(), NODE_id(), route_t());
@@ -534,7 +562,9 @@ bool Node::Service::RoundJournalREQ(const MsgData::RoundJournal* r, const NODE_i
             }
 
         auto &bt=l_blocks[prev_root_hash_Z()];
-        if(j->active_offer_hash.container.size())
+        // If we already had an active offer, it wins (first-offer lock).  Only
+        // when no local offer exists do we adopt the stored journal choice.
+        if(!bt.pushOfferREQ.valid() && j->active_offer_hash.container.size())
         {
             auto oit=bt.offers.find(j->active_offer_hash);
             if(oit!=bt.offers.end() && oit->second.valid() && oit->second->hb.valid())
@@ -626,73 +656,170 @@ void Node::Service::promote_round_cache_pins()
     }
 }
 
-bool Node::Service::GetRoundREQ(const MsgData::GetRoundREQ* r, const NODE_id &src_node, const route_t& route)
+bool Node::Service::round_quorum(BlockMetaFull* mf,
+                                  THASH_id& winner_com, bool& quorum_com,
+                                  THASH_id& winner_all, bool& quorum_all)
 {
     MUTEX_INSPECTOR;
-    if(!r || src_node==this_node_name)
-        return true;
-    if(!prev_block.valid())
-        return true;
-    const THASH_id base=prev_root_hash_Z();
-    const int64_t ep=epoch_current();
-    auto mf=getMetaFull();
-    auto ip=mf->getIP(src_node);
-    if(!ip)
-        return true;
-    if(r->prev_root != base || r->new_epoch != ep)
+    winner_com=THASH_id();
+    winner_all=THASH_id();
+    quorum_com=false;
+    quorum_all=false;
+    auto &bt=l_blocks[prev_root_hash_Z()];
+    i128 max_com=i128(0);
+    i128 max_all=i128(0);
+    for(auto &z: bt.m_ValidateBlockCERT)
     {
-        // A returned node may be several committed blocks behind and still
-        // send GetRoundREQ for its old base.  Give it our head certificate;
-        // ValidateBlockCERT will start the normal sync/catch-up path.
-        if(r->new_epoch < ep || (r->new_epoch == ep && r->prev_root != base))
-        {
-            if(prev_block.valid())
-                send_NodeMsg_direct(prev_block.get(), *ip);
-            logNode("GetRoundREQ: behind from=%s req=%lld/%s head=%lld/%s -> send head cert",
-                    src_node.container.c_str(), (long long)r->new_epoch,
-                    r->prev_root.str().c_str(), (long long)ep, base.str().c_str());
-        }
-        return true;
-    }
-    auto &bt=l_blocks[base];
-    (void)bt;
-    auto j=make_round_journal();
-    const bool committee=mf->isMemberCommitte(src_node);
-    logNode("GetRoundREQ: answer from=%s base=%s epoch=%lld committee=%d offers=%zu votes=%zu",
-            src_node.container.c_str(), base.str().c_str(), (long long)ep,
-            (int)committee, j->offers.size(), j->votes.size());
-
-    // Heavy bodies first, journal last.  On the receiver the journal triggers
-    // processing/voting; by then attachments, tx collections and evidence are
-    // already in its cache.  Committee members need the offer bodies to
-    // execute/commit; non-committee members only need the diffs to apply.
-    for(auto &h : j->attachments)
-    {
-        auto av=data_cache_get(h);
-        auto *att=dynamic_cast<MsgData::attachment_data*>(av.get());
-        if(!att)
+        auto &c=z.second;
+        if(!c.valid() || !c->blockInfo.valid() || !c->blockInfo->heart_beat.valid())
             continue;
-        REF_getter<MsgData::BlockDiffValidateREQ> ar=
-            new MsgData::BlockDiffValidateREQ(REF_getter<MsgData::attachment_data>(att));
-        send_NodeMsg_direct(ar.get(), *ip);
-    }
-    if(committee)
-    {
-        for(auto &h : j->slash_evidence)
+        if(c->blockInfo->prev_root != prev_root_hash_Z()
+           || c->blockInfo->heart_beat->new_epoch != epoch_current())
+            continue;
+        i128 stake_all=i128(0);
+        i128 stake_com=i128(0);
+        for(auto &n: c->node_validators)
         {
-            auto ev=data_cache_get(h);
-            if(ev.valid())
-                send_NodeMsg_direct(ev.get(), *ip);
+            auto st=mf->getPrevStake(n.first);
+            if(mf->isMemberCommitte(n.first))
+                stake_com+=st;
+            stake_all+=st;
         }
-        for(auto &h : j->tx_collections)
+        if(stake_all > max_all)
         {
-            auto tv=data_cache_get(h);
-            if(tv.valid())
-                send_NodeMsg_direct(tv.get(), *ip);
+            max_all=stake_all;
+            winner_all=z.first;
+        }
+        if(stake_com > max_com)
+        {
+            max_com=stake_com;
+            winner_com=z.first;
         }
     }
-    send_NodeMsg_direct(j.get(), *ip);
+    quorum_com = mf->full_stake_committe.v
+        ? (max_com*100/mf->full_stake_committe > QUORUM) : false;
+    quorum_all = mf->full_stake_all.v
+        ? (max_all*100/mf->full_stake_all > QUORUM) : false;
     return true;
+}
+
+void Node::Service::rebroadcast_round_stage()
+{
+    MUTEX_INSPECTOR;
+    if(!prev_block.valid() || sync_in_progress)
+        return;
+    auto mf=getMetaFull();
+    auto &bt=l_blocks[prev_root_hash_Z()];
+    const auto now=iUtils->getNow();
+    // The broadcast tree still contains nodes that just went offline.  Its
+    // ACK timeout only retries the same dead branch, so while a round is
+    // stalled retransmit the small stage objects directly.  Normal operation
+    // keeps using the tree; deterministic tree fallback work is separate.
+    const bool stalled = last_block_commit_time.v
+        && (now-last_block_commit_time).v >= ROUND_DURATION;
+    auto send_stage = [&](const REF_getter<MsgData::Base>& obj) {
+        if(stalled)
+        {
+            for(auto &n: mf->vne)
+                if(n.name!=this_node_name && !n.ip.empty())
+                    send_NodeMsg_direct(obj, n.ip);
+        }
+        else
+            broadcast_MsgEvent_via_broadcaster(obj, mf->tree_all_nodes);
+    };
+
+    // Repeat the committed head certificate so a returning validator can
+    // start catch-up from any live peer even if the current leader already
+    // sent its one-shot head certificate.
+    if(!last_head_cert_broadcast.v
+       || (now-last_head_cert_broadcast).v >= 2000000)
+    {
+        send_stage(prev_block.get());
+        last_head_cert_broadcast=now;
+        if(getenv("MTJS_TRACE_EVENTS"))
+            logNode("round stage: rebroadcast committed head epoch=%lld",
+                    (long long)prev_block->blockInfo->heart_beat->new_epoch);
+    }
+
+    // Individual votes are broadcast once when cast, and repeated until the
+    // round ends.  A node that missed a tree branch can thus recover all
+    // votes without fetching a journal.
+    {
+        auto mv=my_block_votes.find(epoch_current());
+        if(mv!=my_block_votes.end()
+           && (!bt.last_vote_broadcast.v || (now-bt.last_vote_broadcast).v >= 1000000))
+        {
+            REF_getter<MsgData::ValidateBlockRSP> my_vote;
+            auto nit=slash_votes.find(this_node_name);
+            if(nit!=slash_votes.end())
+            {
+                for(auto &kv: nit->second)
+                {
+                    auto eit=kv.second.find(epoch_current());
+                    if(eit==kv.second.end())
+                        continue;
+                    auto vit=eit->second.find(mv->second);
+                    if(vit!=eit->second.end() && vit->second.valid())
+                    {
+                        my_vote=vit->second;
+                        break;
+                    }
+                }
+            }
+            if(my_vote.valid())
+            {
+                send_stage(my_vote.get());
+                bt.last_vote_broadcast=now;
+                if(getenv("MTJS_TRACE_EVENTS"))
+                    logNode("round stage: rebroadcast own vote epoch=%lld block=%s",
+                            (long long)epoch_current(), mv->second.str().c_str());
+            }
+        }
+    }
+
+    THASH_id winner_com, winner_all;
+    bool quorum_com=false, quorum_all=false;
+    round_quorum(mf.get(), winner_com, quorum_com, winner_all, quorum_all);
+    if(quorum_com || quorum_all)
+    {
+        const THASH_id &winner=quorum_all ? winner_all : winner_com;
+        auto it=bt.m_ValidateBlockCERT.find(winner);
+        if(it==bt.m_ValidateBlockCERT.end() || !it->second.valid())
+            return;
+        if(!bt.last_cert_broadcast.v
+           || bt.last_cert_broadcast_hash != winner
+           || (now-bt.last_cert_broadcast).v >= 1000000)
+        {
+            send_stage(it->second.get());
+            bt.last_cert_broadcast=now;
+            bt.last_cert_broadcast_hash=winner;
+            if(getenv("MTJS_TRACE_EVENTS"))
+                logNode("round stage: broadcast BlockCERT %s committee=%d full=%d",
+                        winner.str().c_str(), (int)quorum_com, (int)quorum_all);
+        }
+        return;
+    }
+    if(bt.stage_cert.valid())
+    {
+        if(!bt.last_cert_broadcast.v
+           || bt.last_cert_broadcast_hash != bt.stage_cert->getHash()
+           || (now-bt.last_cert_broadcast).v >= 1000000)
+        {
+            send_stage(bt.stage_cert.get());
+            bt.last_cert_broadcast=now;
+            bt.last_cert_broadcast_hash=bt.stage_cert->getHash();
+            if(getenv("MTJS_TRACE_EVENTS"))
+                logNode("round stage: rebroadcast received BlockCERT %s",
+                        bt.stage_cert->getHash().str().c_str());
+        }
+        return;
+    }
+    if(bt.pushOfferREQ.valid()
+       && (!bt.last_offer_broadcast.v || (now-bt.last_offer_broadcast).v >= 1000000))
+    {
+        send_stage(bt.pushOfferREQ.get());
+        bt.last_offer_broadcast=now;
+    }
 }
 
 void Node::Service::TIMER_BLOCK_START()
@@ -705,33 +832,11 @@ void Node::Service::TIMER_BLOCK_START()
                 (int)(mf->leader().name==this_node_name), (long long)epoch_current());
     if(prev_block.valid() && !sync_in_progress)
     {
-        auto age=(iUtils->getNow() - last_block_commit_time).v;
-        // A stalled round can be missing an offer, votes, attachments, or a
-        // quorum on every node.  Ask the other validators for the current
-        // round; each node needs the same repair, not only the ones with an
-        // empty l_blocks entry.  Measure from the last commit, not from the
-        // previous block's start timestamp: a normal 200-tx block may take
-        // longer than one ROUND_DURATION to execute.
-        if(age >= 3 * ROUND_DURATION)
-            request_round_state();
+        rebroadcast_round_stage();
     }
     if(mf->leader().name==this_node_name)
     {
         auto &bt=l_blocks[prev_root_hash_Z()];
-        // A leader that is about to create a new offer must first look for an
-        // existing active offer/votes.  This is shorter than the general
-        // repair probe: an old leader restarting during a stall must not race
-        // the peers that still hold the offer.
-        if(prev_block.valid() && !sync_in_progress && !bt.pushOfferREQ.valid())
-        {
-            auto age=(iUtils->getNow() - last_block_commit_time).v;
-            if(age >= ROUND_DURATION)
-                request_round_state();
-        }
-        if(!bt.pushOfferREQ.valid() && !has_current_block_votes()
-           && bt.round_recovery_probe
-           && (iUtils->getNow() - bt.round_recovery_since).v < 1000000)
-            return;
         if(!bt.pushOfferREQ.valid() && has_current_block_votes())
             return;
         if(!bt.hb_0.valid())

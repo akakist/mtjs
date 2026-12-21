@@ -37,6 +37,22 @@ nodes:  execute/validate -> broadcast ValidateBlockRSP
 answered the tx request is a liveness hint; it is not a quorum certificate and
 must not be used as safety evidence.
 
+### Stage certificate
+
+There is one `ValidateBlockCERT` object with signer set and aggregate
+signature. The same object is checked at two thresholds:
+
+- **committee quorum** (stake of committee signers >67% of committee) is an
+  intermediate proof. The block diff may be applied and voted on, but it is
+  not final. Nodes publish and periodically repeat this proof; missing
+  attachments are fetched by hash from a signer.
+- **full quorum** (stake of all signers >67% of all) is finality. A valid
+  full certificate commits the block.
+
+The leader publishes `PushOfferREQ` while only offer-stage support exists; it
+publishes `BlockCERT` after committee quorum. There is one active offer per
+height: a conflicting offer is retained as evidence but is not executed.
+
 ## 2. Objects
 
 ### HeartBeatREQ (slot descriptor)
@@ -83,9 +99,11 @@ rewards or acceptance. `heart_beat` is copied from the offer. BlockInfo is
 the object signed by `ValidateBlockRSP`.
 
 ### ValidateBlockRSP / ValidateBlockCERT
-Unchanged: validators sign `blockInfo->getHash()`; the certificate is the
-aggregate >2/3 of stake. Validators broadcast their votes. A valid block
-certificate commits the block immediately and advances the height.
+Validators sign `blockInfo->getHash()` and broadcast their votes (and repeat
+their own vote while the round is active). A certificate with committee
+quorum is a stage proof; a certificate with full quorum commits the block
+immediately and advances the height. Only full certificates are accepted as
+head/sync certificates.
 
 ### AbortTarget
 Canonical empty target for a height:
@@ -208,15 +226,17 @@ is accepted. Different targets at one height are a fork.
 
 - The round leader collects tx and signs the offer. Once the offer is
   published, its role is coordination only.
-- A new leader must not create a new offer while an uncommitted offer for
-  the same base already has block votes; it continues/rebroadcasts that
-  offer. The candidate with the highest block-vote support is chosen
-  deterministically. Before offering on a stalled base it sends
-  `GetRoundREQ(prev_root, epoch)`, waits one second for peers to return the
-  active round, and continues that offer if it arrives.
-- If no block vote exists for the base, the new leader may offer a new block
-  subject to the active-offer/target rules (and to a complete no-quorum
-  abort not having been certified).
+- A new leader must not create a second offer for a height that already has
+  an active offer: `PushOfferREQ` keeps only the first offer, while
+  `GetTxREQ` rejects a different HB once an active offer/stage certificate is
+  known. The new leader waits for the existing offer via periodic rebroadcast
+  (or misses the slot) instead of gathering tx quorum for a split offer.
+- A leader creates its offer only after tx quorum. Periodic `PushOffer` is
+  used before committee quorum; periodic `BlockCERT` (stage and full) after
+  it. While a round is stalled, small stage objects are retransmitted
+  directly to all validators to bypass a dead broadcast-tree branch.
+- If no offer exists for the base and no abort was certified, the new leader
+  may offer a new block subject to the active-offer/target rules.
 - A leader equivocation evidence is two leader-signed offers at the same
   base/epoch/round with different `offer_hash`. It is leader fault evidence;
   it does not replace no-quorum proof for abort. Leader slashing evidence is
@@ -231,11 +251,10 @@ is accepted. Different targets at one height are a fork.
 - Removing `BlockStartREQ/RSP/CERT`, `PushOfferRSP/CERT` and the old
   `blockStartCERT_hash` field and handlers.
 - Attachments from leader only.
-- New leader continuation: basic `GetRoundREQ(prev_root, epoch)` fetch and
-  rebroadcast of the active offer/TxCollection/votes/attachments is now
-  implemented; a leader probes and waits one second before creating a
-  conflicting offer. Remaining: durable incoming-vote journal, fetching an
-  offer when no live peer has it, and exhaustive edge-case tests.
+- New leader continuation uses the one-offer lock, periodic `PushOffer`/
+  `BlockCERT` rebroadcast and the stalled direct retransmission fallback.
+  Remaining: deterministic broadcast-tree fallback and exhaustive edge-case
+  tests for leader rotation during an active round.
 - Duplicate/cross-key vote records and the full durable evidence journal;
   the infinite CF currently stores the own block vote (BlockInfo) and own
   abort target, not every incoming vote.
@@ -247,10 +266,12 @@ is accepted. Different targets at one height are a fork.
   full split all-signed abort, 50% committee, delayed Byzantine vote,
   block-cert priority, stale abort, multiple abort targets, restart vote cache,
   sync of an abort target.
-- Round recovery after node outages/partitions has a basic implementation
-  (`GetRoundREQ`, leader probe/grace, attachment-triggered validation) and the
-  separate-process test `pipeline.sh --suite recovery`. Requirements, current
-  behavior and remaining gaps are in [docs/grain/recovery.md](docs/grain/recovery.md).
+- Round recovery after node outages/partitions uses the local durable
+  `RoundJournal`, periodic stage rebroadcasts, own-vote repetition, head-cert
+  repetition and attachment fetch by hash. Network `GetRoundREQ`/journal
+  fanout and its dispatch handlers were removed; the separate-process test is
+  `pipeline.sh --suite recovery`. Requirements, current behavior and
+  remaining gaps are in [docs/grain/recovery.md](docs/grain/recovery.md).
 - Observed regression issue: `chk-resurrect.js` can reach a block whose
   `apply_diffs` root differs on non-committee nodes and then stall; this
   appears to be the pre-existing contract/diff state issue, not a consensus

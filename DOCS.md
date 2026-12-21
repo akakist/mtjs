@@ -20,8 +20,8 @@
   certificates, catch-up, storage, node keys and PoP). Its old
   `BlockStart`/`PushOffer` flow is superseded by `CONSENSUS-V2.md`.
 - **[docs/grain/recovery.md](docs/grain/recovery.md)** — round recovery
-  (`GetRoundREQ`, `RoundJournal`, cache pinning) after node outages/partitions,
-  plus remaining gaps and the separate-process recovery test.
+  (local `RoundJournal`, periodic PushOffer/BlockCERT, cache pinning) after node
+  outages/partitions, plus remaining gaps and the separate-process recovery test.
 
 ## Contracts and clients
 

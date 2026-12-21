@@ -68,7 +68,7 @@ reference. Every node executes the same inputs and reaches the same state root.
 - [docs/grain/quickstart.md](docs/grain/quickstart.md) — local development
   quickstart.
 - [docs/grain/faucet.md](docs/grain/faucet.md) — faucet RPC design.
-- [docs/grain/recovery.md](docs/grain/recovery.md) — round recovery after node outages (`RoundJournal`, cache pinning and separate-process test).
+- [docs/grain/recovery.md](docs/grain/recovery.md) — round recovery after node outages (local `RoundJournal`, stage certificates, cache pinning and separate-process test).
 - [GRAIN.md](GRAIN.md) — what Grain is (EN) / [GRAIN-ru.md](GRAIN-ru.md) (RU).
 - [GRAIN-trust-en.md](GRAIN-trust-en.md) — the business case.
 - [AGENTS.md](AGENTS.md) — how work is done here: build, conventions, lessons

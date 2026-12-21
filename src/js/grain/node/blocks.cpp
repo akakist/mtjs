@@ -72,6 +72,36 @@ bool Node::Service::removeTreeChildByDbId(const std::string& dbid, Rollback* rol
     return removed;
 }
 
+void Node::Service::apply_certified_block(const REF_getter<MsgData::BlockInfo>& bi)
+{
+    MUTEX_INSPECTOR;
+    if(!bi.valid() || !bi->heart_beat.valid() || !prev_block.valid())
+        return;
+    if(bi->prev_root != prev_root_hash_Z()
+       || bi->heart_beat->new_epoch != epoch_current()
+       || bi->att_data_hash.container.empty())
+        return;
+    auto &bt=l_blocks[prev_root_hash_Z()];
+    if(bt.processed || bt.diff_applied)
+        return;
+    if(bt.pushOfferREQ.valid() && bi->offer_hash != bt.pushOfferREQ->getHash())
+    {
+        logNode("certified apply: block %s belongs to another offer %s (active %s) -> skip",
+                bi->getHash().str().c_str(), bi->offer_hash.str().c_str(),
+                bt.pushOfferREQ->getHash().str().c_str());
+        return;
+    }
+    auto av=data_cache_get(bi->att_data_hash);
+    if(!av.valid())
+        return;
+    auto *att=dynamic_cast<MsgData::attachment_data*>(av.get());
+    if(!att)
+        return;
+    bt.diff_applied=true;
+    bt.diff_applied_hash=bi->getHash();
+    apply_diffs(bi);
+}
+
 void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
 {
     MUTEX_INSPECTOR;
@@ -122,14 +152,6 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
         }
     }
 
-    // Комитет исполняет оффер и НЕ применяет диффы: иначе состояние
-    // сдвинется дважды. Применение — путь не-комитета.
-    if(mf->isMemberCommitte(this_node_name))
-    {
-        DBG(logNode("apply_diffs: we are committee -> execute path, skip apply (block=%s)",
-                b->getHash().str().c_str()));
-        return;
-    }
     // Если мы уже исполняли этот раунд сами, применять диффы нельзя:
     // получится двойное изменение состояния (исполнение + применение).
     {
@@ -653,7 +675,14 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
     {
     }
     auto h=r->blockInfo->getHash();
-        {
+    // A late vote for an older (or future) height must not enter the current
+    // height aggregation: one old committee certificate in bt would poison
+    // winner selection and make all current votes lose.  It is still kept in
+    // slash_votes as evidence, which is enough for equivocation/abort proofs.
+    const bool current_vote = r->blockInfo->prev_root == prev_root_hash_Z()
+        && r->blockInfo->heart_beat->new_epoch == epoch_current();
+    if(current_vote)
+    {
         i128 minstake=i128(0);
         auto vv=cells::getValuesNoCreateConst(root.get(), db_state.get());
         if(vv.valid()) minstake=i128(vv->getValue("validator_min_stake"));
@@ -705,8 +734,7 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
         
     }
 #endif
-    if(r->blockInfo->prev_root == prev_root_hash_Z()
-       && r->blockInfo->heart_beat->new_epoch == epoch_current())
+    if(current_vote)
         persist_round_journal(r->node_validator == this_node_name);
 
     sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_VALIDATE_BLOCK_END,NULL,NULL,0.05,this));
@@ -721,37 +749,10 @@ void Node::Service::ALARM_VALIDATE_BLOCK_END()
     auto mf=getMetaFull();
     auto &bt=l_blocks[prev_root_hash_Z()];
     THASH_id winner_all;
-    i128 maxstake_all;
     THASH_id winner_com;
-    i128 maxstake_com;
-    for(auto& z: bt.m_ValidateBlockCERT)
-    {
-        i128 stake_all;
-        i128 stake_committe;
-        for(auto& n: z.second->node_validators)
-        {
-            auto s=mf->getPrevStake(n.first);
-            if(mf->isMemberCommitte(n.first))
-            {
-                stake_committe+=s;
-            }
-            stake_all+=s;
-        }
-        if(stake_all > maxstake_all)
-        {
-            maxstake_all=stake_all;
-            winner_all=z.first;
-        }
-        if(stake_committe > maxstake_com)
-        {
-            maxstake_com=stake_committe;
-            winner_com=z.first;
-        }
-
-    }
-    
-    bool quorum_committe=maxstake_com * 100 / mf->full_stake_committe > QUORUM;
-    bool quorum_all=maxstake_all*100 / mf->full_stake_all > QUORUM;
+    bool quorum_committe=false;
+    bool quorum_all=false;
+    round_quorum(mf.get(), winner_com, quorum_committe, winner_all, quorum_all);
 
     DBG(logNode("ALARM_VALIDATE_BLOCK_END: quorum_committe %d",quorum_committe));
     DBG(logNode("ALARM_VALIDATE_BLOCK_END: quorum_all %d",quorum_all));
@@ -795,6 +796,58 @@ void Node::Service::ALARM_VALIDATE_BLOCK_END()
             {
                 logNode("apply_diffs: waiting for attachment %s",
                         cand->att_data_hash.str().c_str());
+                // A restarted or newly caught-up node may only have the vote
+                // certificate, not the attachment.  Fetch it by hash from a
+                // signer; the old RoundJournal network path used to carry it.
+                bool inflight=false;
+                for(auto &z: dl_tasks)
+                    if(z.second.need==cand->att_data_hash)
+                    {
+                        inflight=true;
+                        break;
+                    }
+                if(!inflight)
+                {
+                    std::string ip;
+                    for(auto &z: bt.m_ValidateBlockCERT)
+                    {
+                        auto &c=z.second;
+                        if(!c.valid() || !c->blockInfo.valid()
+                           || c->blockInfo->getHash()!=cand->getHash())
+                            continue;
+                        for(auto &n: c->node_validators)
+                        {
+                            auto p=mf->getIP(n.first);
+                            if(p && !p->empty())
+                            {
+                                ip=*p;
+                                break;
+                            }
+                        }
+                        if(!ip.empty())
+                            break;
+                    }
+                    if(ip.empty())
+                    {
+                        auto p=mf->getIP(mf->leader().name);
+                        if(p)
+                            ip=*p;
+                    }
+                    if(!ip.empty())
+                    {
+                        auto att_hash=cand->att_data_hash;
+                        async_dl(att_hash, ip, [this,att_hash](bool ok)->void {
+                            if(!ok)
+                                return;
+                            auto av2=data_cache_get(att_hash);
+                            auto *att=dynamic_cast<MsgData::attachment_data*>(av2.get());
+                            if(att)
+                                sendEvent(ServiceEnum::Timer,
+                                          new timerEvent::ResetAlarm(timers::ALARM_VALIDATE_BLOCK_END,
+                                                                     NULL,NULL,0.05,this));
+                        });
+                    }
+                }
             }
         }
     }
@@ -875,9 +928,68 @@ bool Node::Service::ValidateBlockCERT(const MsgData::ValidateBlockCERT* r, const
 {
     MUTEX_INSPECTOR;
     auto mf=getMetaFull();
-    if(!verify_block_cert(r,mf.get()))
+    bool full=false;
+    bool committee=false;
+    if(!verify_block_cert_level(r,mf.get(),&full,&committee))
         return true;
     data_cache_add(r->getHash(),r);
+
+    if(!full)
+    {
+        // Committee quorum proves that the block diff may be executed/voted
+        // on, but it is not finality.  Store the proof for periodic
+        // rebroadcast and apply its attachment; only a full certificate may
+        // commit.  The final certificate can arrive later and is handled by
+        // the full path below.
+        if(committee && prev_block.valid()
+           && r->blockInfo->heart_beat->new_epoch == epoch_current()
+           && r->blockInfo->prev_root == prev_root_hash_Z())
+        {
+            auto cert=REF_getter<MsgData::ValidateBlockCERT>(r);
+            auto &bt=l_blocks[prev_root_hash_Z()];
+            if(!bt.stage_cert.valid() || bt.stage_cert->getHash()!=cert->getHash())
+            {
+                bt.stage_cert=cert;
+                bt.last_cert_broadcast=TIME_mks{};
+                bt.last_cert_broadcast_hash=THASH_id();
+                logNode("BlockCERT stage: committee quorum for block=%s epoch=%lld",
+                        cert->blockInfo->getHash().str().c_str(),
+                        (long long)cert->blockInfo->heart_beat->new_epoch);
+            }
+            auto att_hash=r->blockInfo->att_data_hash;
+            if(!att_hash.container.empty())
+            {
+                auto av=data_cache_get(att_hash);
+                if(av.valid())
+                    apply_certified_block(r->blockInfo);
+                else
+                {
+                    auto it=r->node_validators.begin();
+                    if(it!=r->node_validators.end())
+                    {
+                        bool inflight=false;
+                        for(auto &z: dl_tasks)
+                            if(z.second.need==att_hash)
+                            {
+                                inflight=true;
+                                break;
+                            }
+                        auto ip=mf->getIP(it->first);
+                        if(ip && !inflight)
+                            async_dl(att_hash, *ip, [this,cert,att_hash](bool ok)->void {
+                                if(!ok)
+                                    return;
+                                auto av2=data_cache_get(att_hash);
+                                auto *att=dynamic_cast<MsgData::attachment_data*>(av2.get());
+                                if(att)
+                                    apply_certified_block(cert->blockInfo);
+                            });
+                    }
+                }
+            }
+        }
+        return true;
+    }
 
     // A valid certificate for the next block is enough to commit even if this
     // node missed the offer or did not aggregate the votes itself.  We still
@@ -952,15 +1064,15 @@ void Node::Service::ALARM_SYNC_REQUIRED()
     }
     auto mf=getMetaFull();
     int64_t best=-1;
-    std::vector<REF_getter<MsgData::ValidateBlockCERT> > cand;
+    std::vector<std::pair<NODE_id, REF_getter<MsgData::ValidateBlockCERT> > > cand;
     for(auto& z: head_certs)
     {
         auto &c=z.second;
         if(!c.valid() || !c->blockInfo.valid()) continue;
         if(!verify_block_cert(c, mf.get())) continue;      // проверяем по своему стейку
         auto e=(int64_t)c->blockInfo->heart_beat->new_epoch;
-        if(e>best) { best=e; cand.clear(); cand.push_back(c); }
-        else if(e==best) cand.push_back(c);
+        if(e>best) { best=e; cand.clear(); cand.push_back({z.first,c}); }
+        else if(e==best) cand.push_back({z.first,c});
     }
     head_certs.clear();
     if(best<0)
@@ -971,14 +1083,22 @@ void Node::Service::ALARM_SYNC_REQUIRED()
     // certificate to base the comparison on.
     if(prev_block.valid() && best <= (int64_t)epoch_current())
         return;
-    auto pick=cand[rand()%cand.size()];
+    auto chosen=cand[rand()%cand.size()];
+    auto pick=chosen.second;
+    auto pick_src=chosen.first;
     logNode("ALARM_SYNC_REQUIRED: head epoch=%lld > ours=%lld", (long long)best, (long long)epoch_current());
     // Серт уже есть, поэтому блок не запрашиваем: сразу синк гранул.
     sync_target = pick;
-    std::vector<NODE_id> nn;
-    for(auto& z:pick->node_validators) nn.push_back(z.first);
-    if(nn.empty()) return;
-    auto ip=mf->getIP(nn[rand()%nn.size()]);
+    // Prefer the node that actually delivered the head certificate: it is live.
+    // The signer set of the certificate may contain nodes stopped earlier.
+    auto ip=mf->getIP(pick_src);
+    if(!ip)
+    {
+        std::vector<NODE_id> nn;
+        for(auto& z:pick->node_validators) nn.push_back(z.first);
+        if(nn.empty()) return;
+        ip=mf->getIP(nn[rand()%nn.size()]);
+    }
     if(!ip) return;
     const int64_t since = (prev_block.valid() && !sync_full)
         ? prev_block->blockInfo->heart_beat->block_timestamp.v : 0;
@@ -989,5 +1109,6 @@ void Node::Service::ALARM_SYNC_REQUIRED()
     rq->sign(my_sk_ed);
     sendEvent(*ip, ServiceEnum::Node, rq.get());
     sync_in_progress = true;
-    sendEvent(ServiceEnum::Timer, new timerEvent::StopAlarm(timers::ALARM_SYNC_WATCHDOG,NULL,this));
+    // Arm the watchdog: the selected sync source may still be unresponsive.
+    sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_SYNC_WATCHDOG,NULL,NULL,SYNC_WATCHDOG_SEC,this));
 }

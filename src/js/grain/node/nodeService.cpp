@@ -767,10 +767,6 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
             return true;
         case msgid::BlockDiffValidateREQ:
             return BlockDiffValidateREQ(static_cast<const MsgData::BlockDiffValidateREQ *>(msg.get()), m->node_signer, m->route);
-        case msgid::GetRoundREQ:
-            return GetRoundREQ(static_cast<const MsgData::GetRoundREQ *>(msg.get()), m->node_signer, m->route);
-        case msgid::RoundJournal:
-            return RoundJournalREQ(static_cast<const MsgData::RoundJournal *>(msg.get()), m->node_signer, m->route);
 
         default:
             throw CommonError("unjandled3 MsgData %s", msgName(msg->type));
@@ -1464,14 +1460,26 @@ int64_t Node::Service::catchup_skip_until()
     return v;
 }
 
-bool Node::Service::verify_block_cert(const REF_getter<MsgData::ValidateBlockCERT>& c, BlockMetaFull* mf)
+bool Node::Service::verify_block_cert_level(const REF_getter<MsgData::ValidateBlockCERT>& c,
+                                            BlockMetaFull* mf, bool* full, bool* committee)
 {
+    if(full) *full=false;
+    if(committee) *committee=false;
     if(!c.valid() || !c->blockInfo.valid() || !c->blockInfo->heart_beat.valid())
         return false;
     if(c->abort_cert.valid())
-        return verify_abort_block_cert(c, mf);
+    {
+        // An abort block is carried as a normal certificate plus the abort
+        // target certificate.  It is always a final-level proof.
+        if(!verify_abort_block_cert(c, mf))
+            return false;
+        if(full) *full=true;
+        if(committee) *committee=true;
+        return true;
+    }
     std::vector<blst_cpp::PublicKey> pks;
     i128 stake=i128(0);
+    i128 stake_committee=i128(0);
     for(auto& n: c->node_validators)
     {
         auto nd=cells::getNodeNoCreateConst(root.get(), db_state.get(), n.first);
@@ -1487,7 +1495,10 @@ bool Node::Service::verify_block_cert(const REF_getter<MsgData::ValidateBlockCER
             return false;
         }
         pks.push_back(nd->get_bls_key(n.second));
-        stake+=mf->getPrevStake(n.first);
+        auto s=mf->getPrevStake(n.first);
+        stake+=s;
+        if(mf->isMemberCommitte(n.first))
+            stake_committee+=s;
     }
     if(pks.empty())
         return false;
@@ -1496,12 +1507,27 @@ bool Node::Service::verify_block_cert(const REF_getter<MsgData::ValidateBlockCER
         logNode("verify_block_cert: agg_sig verify failed");
         return false;
     }
-    bool ok = mf->full_stake_all.v ? (stake*100/mf->full_stake_all > QUORUM) : false;
-    DBG(logNode("verify_block_cert: epoch=%lld stake=%s/%s signers=%zu -> %d",
+    bool full_ok = mf->full_stake_all.v ? (stake*100/mf->full_stake_all > QUORUM) : false;
+    bool committee_ok = mf->full_stake_committe.v
+        ? (stake_committee*100/mf->full_stake_committe > QUORUM) : false;
+    if(full) *full=full_ok;
+    if(committee) *committee=committee_ok;
+    DBG(logNode("verify_block_cert: epoch=%lld stake=%s/%s committee=%s/%s signers=%zu -> full=%d committee=%d",
             (long long)c->blockInfo->heart_beat->new_epoch, stake.str().c_str(),
-            mf->full_stake_all.str().c_str(), c->node_validators.size(), (int)ok));
-    return ok;
+            mf->full_stake_all.str().c_str(), stake_committee.str().c_str(),
+            mf->full_stake_committe.str().c_str(), c->node_validators.size(),
+            (int)full_ok, (int)committee_ok));
+    return true;
 }
+
+bool Node::Service::verify_block_cert(const REF_getter<MsgData::ValidateBlockCERT>& c, BlockMetaFull* mf)
+{
+    bool full=false;
+    if(!verify_block_cert_level(c,mf,&full,nullptr))
+        return false;
+    return full;
+}
+
 #ifdef KALL
 bool Node::Service::GetPrevBlockRSP(const bcEvent::GetPrevBlockRSP *e)
 {
@@ -1638,7 +1664,6 @@ void Node::Service::async_dl(const THASH_id &hash,
             done(true);
             return;
         }
-
 
     // Дедуп: задача на этот хеш уже в полёте — её колбэк разбудит обработку.
     // Без этого каждый рефреш статуса (0.5с) порождал бы новую загрузку.
