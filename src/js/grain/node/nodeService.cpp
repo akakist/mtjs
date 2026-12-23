@@ -27,6 +27,8 @@
 #include <time.h>
 #include <map>
 #include <vector>
+#include <set>
+#include <algorithm>
 #include "token2gas.h"
 #include "nodeService.h"
 #include "blocks.h"
@@ -97,7 +99,7 @@ bool Node::Service::on_startService(const systemEvent::startService *)
             sendEvent(ServiceEnum::HTTP, new httpEvent::DoListen(z, sec, this));
         sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(TIMER_STALE_CLEANUP, NULL, NULL, 60.,(route_t) this));
         // sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(TIMER_BLOCK_STATUS, NULL, NULL, 0.2, this));
-        sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(timers::TIMER_BLOCK_START, NULL, NULL, 0.05, this));
+        sendEvent(ServiceEnum::Timer, new timerEvent::SetTimer(timers::TIMER_BLOCK_START, NULL, NULL, 0.5, this));
         prev_block=load_last_block(db_state.get());
         // Zero means "ask the peers immediately after a restart"; normal
         // commits update this timestamp.
@@ -127,7 +129,7 @@ bool Node::Service::on_startService(const systemEvent::startService *)
         sendEvent(ServiceEnum::Scan, new bcEvent::ServiceInit(my_sk_bls, my_sk_ed, this_node_name, db_state, this));
     }
 
-    
+
     contractHost=make_node_contract_host(db_state);
 
 
@@ -142,7 +144,11 @@ bool Node::Service::on_startService(const systemEvent::startService *)
 
         }
     }
-    load_round_journal();
+    // load_round_journal();
+    if(prev_block.valid())
+        data_cache_add(prev_block->getHash(),prev_block);
+    hour_cache_ensure();
+    cleanup_startup_slots();
 
     for (auto &z : rpc_addr)
     {
@@ -219,8 +225,8 @@ bool Node::Service::AddTxREQ(const bcEvent::AddTxREQ *e)
         // Local tx on the leader is an event for the short collection debounce.
         if(getMetaFull()->leader().name==this_node_name)
         {
-            auto &bt=l_blocks[prev_root_hash_Z()];
-            if(bt.hb_0.valid())
+            auto hb=slot_hb(epoch_current());
+            if(hb.valid())
                 sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_TX_DEBOUNCE,NULL,NULL,0.5,this));
         }
     }
@@ -737,8 +743,6 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
     {
         switch (msg->type)
         {
-        case msgid::BlockStartCERT:
-            return BlockStartCERT(static_cast<const MsgData::BlockStartCERT *>(msg.get()), m->node_signer, m->route);
         case msgid::ValidateBlockRSP:
             return ValidateBlockRSP(static_cast<const MsgData::ValidateBlockRSP *>(msg.get()), m->node_signer, m->route);
         case msgid::AbortOffer:
@@ -747,26 +751,24 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
             return AbortTargetRSP(static_cast<const MsgData::AbortTargetRSP *>(msg.get()), m->node_signer, m->route);
         case msgid::AbortTargetCERT:
             return AbortTargetCERT(static_cast<const MsgData::AbortTargetCERT *>(msg.get()), m->node_signer, m->route);
-        case msgid::BlockStartREQ:
-            return BlockStartREQ(static_cast<const MsgData::BlockStartREQ *>(msg.get()), m->node_signer, m->route);
-        case msgid::GetTxREQ:
-            return GetTxREQ(static_cast<const MsgData::GetTxREQ *>(msg.get()), m->node_signer, m->route);
         case msgid::GetTxRSP:
             return GetTxRSP(static_cast<const MsgData::GetTxRSP *>(msg.get()), m->node_signer, m->route);
-        case msgid::BlockStartRSP:
-            return BlockStartRSP(static_cast<const MsgData::BlockStartRSP *>(msg.get()), m->node_signer, m->route);
         case msgid::PushOfferREQ:
             return PushOfferREQ(static_cast<const MsgData::PushOfferREQ *>(msg.get()), m->node_signer, m->route);
         case msgid::TxCollection:
             return TxCollectionREQ(static_cast<const MsgData::TxCollection *>(msg.get()), m->node_signer, m->route);
         case msgid::ValidateBlockCERT:
             return ValidateBlockCERT(static_cast<const MsgData::ValidateBlockCERT *>(msg.get()), m->node_signer, m->route);
+        case msgid::BlockCERT:
+            return BlockCERT(static_cast<const MsgData::BlockCERT *>(msg.get()), m->node_signer, m->route);
         case msgid::SlashEvidence:
             // Evidence принимаем в кеш по хешу; проверка — при включении в оффер/исполнении.
             data_cache_add(msg->getHash(), msg);
             return true;
         case msgid::BlockDiffValidateREQ:
             return BlockDiffValidateREQ(static_cast<const MsgData::BlockDiffValidateREQ *>(msg.get()), m->node_signer, m->route);
+        case msgid::HeartBeatREQ:
+            return HeartBeatREQ(static_cast<const MsgData::HeartBeatREQ *>(msg.get()), m->node_signer, m->route);
 
         default:
             throw CommonError("unjandled3 MsgData %s", msgName(msg->type));
@@ -818,8 +820,6 @@ bool Node::Service::NodeMsgRSP(const bcEvent::NodeMsgRSP *m)
 
     switch (id)
     {
-    case msgid::BlockStartRSP:
-        return BlockStartRSP(static_cast<const MsgData::BlockStartRSP *>(ee.get()), m->node_signer, m->route);
     case msgid::GetTxRSP:
         return GetTxRSP(static_cast<const MsgData::GetTxRSP *>(ee.get()), m->node_signer, m->route);
     case msgid::ValidateBlockRSP:
@@ -1147,7 +1147,7 @@ THASH_id Node::Service::execute_block(b_params &b,  const REF_getter<MsgData::He
         // for (auto& z : prev_block->node_validators) nv += z.container.substr(0,8) + ",";
         // DBG(logNode("[DIAG] prev node_validators(%zu): %s", prev_block->node_validators.size(), nv.c_str()));
     }
-    
+
     // DBG(logNode("[TRACE execute_block] begin txs=%zu", (size_t)txs->txs.size()));
     // logNode("[execute_block] sender %s",b.)
     {
@@ -1567,8 +1567,7 @@ bool Node::Service::GetPrevBlockRSP(const bcEvent::GetPrevBlockRSP *e)
     // Синк сейчас снесёт незавершённое состояние — ждём коммита или смены раунда.
     {
         auto mf2=getMetaFull();
-        auto &btc=l_blocks[prev_root_hash_Z()];
-        if(btc.processed)
+        if(local_round(epoch_current()).processed)
         {
             logNode("sync: block in flight (processed) -> defer");
             return true;
@@ -1651,6 +1650,195 @@ REF_getter<MsgData::Base> Node::Service::data_cache_get(const THASH_id &h)
     if (getenv("MTJS_DATA_TRACE"))
         logNode("[data] loaded from disk %s type=%s", h.str().c_str(), msgName(p->type));
     return p;
+}
+
+
+// ── Per-height slot cache (infinite) ────────────────────────────────────
+// Consensus objects are keyed by the height they belong to (the active
+// epoch_current()), not by their content hash: 1234/hb, 1234/offer,
+// 1234/blockcert.  Content-addressed bodies (tx collections, attachments,
+// evidence) stay in the hourly data_cache.
+static constexpr int64_t SLOT_KEEP_HEIGHTS = 2;
+
+std::string Node::Service::slot_key(int64_t height, const char* kind) const
+{
+    return std::to_string(height) + "/" + kind;
+}
+
+void Node::Service::slot_put(int64_t height, const char* kind, const REF_getter<MsgData::Base>& p)
+{
+    if(!p.valid())
+        throw CommonError("slot_put: null payload key=%s", slot_key(height,kind).c_str());
+    hour_cache_ensure();
+    hour_cache.put_inf(slot_key(height,kind), p->getBuffer());
+    if(getenv("MTJS_DATA_TRACE"))
+        logNode("[slot] cached %s type=%s", slot_key(height,kind).c_str(), msgName(p->type));
+    if(getenv("MTJS_JOURNAL_TRACE")
+       && (std::string(kind)=="offer" || std::string(kind)=="blockcert"))
+        logNode("RoundState persisted epoch=%lld kind=%s type=%s",
+                (long long)height, kind, msgName(p->type));
+}
+
+REF_getter<MsgData::Base> Node::Service::slot_get(int64_t height, const char* kind)
+{
+    hour_cache_ensure();
+    std::string buf;
+    if(!hour_cache.get_inf(slot_key(height,kind), buf) || buf.empty())
+        return nullptr;
+    inBuffer in(buf);
+    auto id=in.get_PN();
+    REF_getter<MsgData::Base> p=msgFactory.create(id);
+    p->unpack(in);
+    if(getenv("MTJS_DATA_TRACE"))
+        logNode("[slot] loaded %s type=%s", slot_key(height,kind).c_str(), msgName(p->type));
+    if(getenv("MTJS_JOURNAL_TRACE")
+       && (std::string(kind)=="offer" || std::string(kind)=="blockcert"))
+        logNode("RoundState loaded epoch=%lld kind=%s type=%s",
+                (long long)height, kind, msgName(p->type));
+    return p;
+}
+
+void Node::Service::slot_erase(int64_t height, const char* kind)
+{
+    if(!hour_cache.opened())
+        return;
+    hour_cache.erase_inf(slot_key(height,kind));
+}
+
+REF_getter<MsgData::HeartBeatREQ> Node::Service::slot_hb(int64_t height)
+{
+    return slot_get_as<MsgData::HeartBeatREQ>(height,"hb",msgid::HeartBeatREQ);
+}
+
+REF_getter<MsgData::PushOfferREQ> Node::Service::slot_offer(int64_t height)
+{
+    return slot_get_as<MsgData::PushOfferREQ>(height,"offer",msgid::PushOfferREQ);
+}
+
+REF_getter<MsgData::BlockCERT> Node::Service::slot_blockcert(int64_t height)
+{
+    return slot_get_as<MsgData::BlockCERT>(height,"blockcert",msgid::BlockCERT);
+}
+
+void Node::Service::slot_erase_height(int64_t height)
+{
+    slot_erase(height,"hb");
+    slot_erase(height,"offer");
+    slot_erase(height,"blockcert");
+    slot_erase(height,"my_block_signature");
+    slot_erase(height,"my_abort_signature");
+    if(hour_cache.opened())
+    {
+        hour_cache.erase_inf("voted.block."+std::to_string(height));
+        hour_cache.erase_inf("voted.abort."+std::to_string(height));
+    }
+    round_local.erase(height);
+    my_block_votes.erase(height);
+    signed_abort_targets.erase(height);
+}
+
+void Node::Service::cleanup_slot_cache(int64_t old_epoch, int64_t new_epoch)
+{
+    if(!hour_cache.opened() || new_epoch < 0)
+        return;
+    // Keep the last SLOT_KEEP_HEIGHTS heights, including the active one:
+    // for 2 that is {new_epoch-1, new_epoch}; delete everything older.
+    const int64_t keep_from = new_epoch - (SLOT_KEEP_HEIGHTS - 1);
+    const int64_t old_from = std::max<int64_t>(0, old_epoch - (SLOT_KEEP_HEIGHTS - 1));
+
+    std::set<std::string> old_hashes;
+    auto add_hash=[&](const THASH_id& h) {
+        if(!h.container.empty()) old_hashes.insert(h.container);
+    };
+    auto add_offer_hashes=[&](const REF_getter<MsgData::PushOfferREQ>& o) {
+        if(!o.valid()) return;
+        add_hash(o->txs_hash);
+        for(auto &h: o->slash_evidence) add_hash(h);
+    };
+    auto add_cert_hashes=[&](const REF_getter<MsgData::ValidateBlockCERT>& c) {
+        if(!c.valid() || !c->blockInfo.valid()) return;
+        add_hash(c->blockInfo->att_data_hash);
+        if(c->blockInfo->heart_beat.valid())
+        {
+            // The head cert is stored content-addressed too.  It may be the
+            // only copy a lagging peer can fetch.
+            // (For old heights this is usually still the previous block's cert.)
+        }
+    };
+    auto add_slot_hashes=[&](int64_t h) {
+        add_offer_hashes(slot_offer(h));
+        auto bc=slot_blockcert(h);
+        if(bc.valid())
+            for(auto &z: bc->m_ValidateBlockCERT)
+                add_cert_hashes(z.second);
+    };
+
+    // Collect content referenced by heights that are being dropped.
+    std::vector<int64_t> drop;
+    for(int64_t h=old_from; h<=old_epoch; ++h)
+    {
+        if(h>=0 && h<keep_from)
+        {
+            drop.push_back(h);
+            add_slot_hashes(h);
+        }
+    }
+    if(drop.empty())
+        return;
+
+    // Collect content still referenced by the retained window and by the
+    // state/pending/sync objects.  A shared hash must not be erased.
+    std::set<std::string> keep_hashes;
+    auto keep_hash=[&](const THASH_id& h) {
+        if(!h.container.empty()) keep_hashes.insert(h.container);
+    };
+    auto keep_offer=[&](const REF_getter<MsgData::PushOfferREQ>& o) {
+        if(!o.valid()) return;
+        keep_hash(o->txs_hash);
+        for(auto &h: o->slash_evidence) keep_hash(h);
+    };
+    auto keep_cert=[&](const REF_getter<MsgData::ValidateBlockCERT>& c) {
+        if(!c.valid() || !c->blockInfo.valid()) return;
+        keep_hash(c->blockInfo->att_data_hash);
+    };
+    for(int64_t h=std::max<int64_t>(0,keep_from); h<=new_epoch; ++h)
+    {
+        keep_offer(slot_offer(h));
+        auto bc=slot_blockcert(h);
+        if(bc.valid())
+            for(auto &z: bc->m_ValidateBlockCERT)
+                keep_cert(z.second);
+        auto myv=slot_get_as<MsgData::ValidateBlockRSP>(h,"my_block_signature",msgid::ValidateBlockRSP);
+        if(myv.valid() && myv->blockInfo.valid()) keep_hash(myv->blockInfo->att_data_hash);
+    }
+    keep_cert(prev_block);
+    for(auto &z: pending_offers) keep_offer(z.second);
+    for(auto &z: head_certs) keep_cert(z.second);
+    if(sync_target.valid()) keep_cert(sync_target);
+    for(auto &z: abort_states)
+    {
+        if(z.second.evidence.valid())
+        {
+            // AbortEvidence carries block votes, not a content hash; keep its
+            // referenced attachment bodies if they are still in the slots.
+        }
+    }
+
+    for(auto &h: old_hashes)
+        if(!keep_hashes.count(h))
+            hour_cache.erase(h);
+
+    for(auto &h: drop)
+        slot_erase_height(h);
+}
+
+void Node::Service::cleanup_startup_slots()
+{
+    // Simulate one height advance so the slot at E-2 is removed while the
+    // last committed height (E-1) and the active height (E) remain.
+    const int64_t e=epoch_current();
+    if(e>0)
+        cleanup_slot_cache(e-1, e);
 }
 
 
@@ -1815,7 +2003,6 @@ void Node::Service::finalize_round(const REF_getter<MsgData::attachment_data>& a
     MUTEX_INSPECTOR;
     // logNode("Node::Service::finalize_round @34");
     auto mf=getMetaFull();
-    auto &bt=l_blocks[prev_root_hash_Z()];
 
     std::map<std::string,std::string> leaves;
     {
@@ -2228,10 +2415,17 @@ REF_getter<BlockMetaFull> Node::Service::getMetaFull(const THASH_id &meta_root_h
     MUTEX_INSPECTOR;
 
     int round=0;
-    if(prev_block.valid())
-    {
-        round=(iUtils->getNow() - prev_block->blockInfo->heart_beat->block_timestamp).v / ROUND_DURATION;
-    }
+    TIME_mks prev_time=prev_block.valid()? prev_block->blockInfo->heart_beat->block_timestamp : TIME_mks{};
+    round=(iUtils->getNow()-prev_time).v/ROUND_DURATION;
+    // if(prev_block.valid())
+    // {
+    //     round=(iUtils->getNow() - prev_block->blockInfo->heart_beat->block_timestamp).v / ROUND_DURATION;
+    // }
+    // else
+    //     round=(iUtils->getNow() - TIME_mks{}).v / ROUND_DURATION;
+
+
+
 
     // int round=hb->round;
     // корень, на котором построен блок (meta_root_hash) может отличаться от
@@ -2250,9 +2444,9 @@ REF_getter<BlockMetaFull> Node::Service::getMetaFull(const THASH_id &meta_root_h
     REF_getter<BlockMetaFull> m=new BlockMetaFull();
     block_meta[b][round]=m;
     m->round=round;
-    m->round_start = prev_block.valid()
-        ? TIME_mks{prev_block->blockInfo->heart_beat->block_timestamp.v + (int64_t)round * ROUND_DURATION}
-        : iUtils->getNow();
+    m->round_start = TIME_mks{prev_time.v+round * ROUND_DURATION};
+        // ? TIME_mks{prev_block->blockInfo->heart_beat->block_timestamp.v + (int64_t)round * ROUND_DURATION}
+        // : iUtils->getNow();
     // auto an=cells::getAllNodes(root.get(),db_state.get());
     auto aan=cells::getNodeListNoCreateConst(root.get(),db_state.get());
     if(!aan.valid())

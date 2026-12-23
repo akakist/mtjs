@@ -75,20 +75,22 @@ bool Node::Service::removeTreeChildByDbId(const std::string& dbid, Rollback* rol
 void Node::Service::apply_certified_block(const REF_getter<MsgData::BlockInfo>& bi)
 {
     MUTEX_INSPECTOR;
-    if(!bi.valid() || !bi->heart_beat.valid() || !prev_block.valid())
+    if(!bi.valid() || !bi->heart_beat.valid())
         return;
     if(bi->prev_root != prev_root_hash_Z()
        || bi->heart_beat->new_epoch != epoch_current()
        || bi->att_data_hash.container.empty())
         return;
-    auto &bt=l_blocks[prev_root_hash_Z()];
-    if(bt.processed || bt.diff_applied)
+    const int64_t ep=epoch_current();
+    auto &rl=local_round(ep);
+    if(rl.processed || rl.diff_applied)
         return;
-    if(bt.pushOfferREQ.valid() && bi->offer_hash != bt.pushOfferREQ->getHash())
+    auto active=slot_offer(ep);
+    if(active.valid() && bi->offer_hash != active->getHash())
     {
         logNode("certified apply: block %s belongs to another offer %s (active %s) -> skip",
                 bi->getHash().str().c_str(), bi->offer_hash.str().c_str(),
-                bt.pushOfferREQ->getHash().str().c_str());
+                active->getHash().str().c_str());
         return;
     }
     auto av=data_cache_get(bi->att_data_hash);
@@ -97,8 +99,8 @@ void Node::Service::apply_certified_block(const REF_getter<MsgData::BlockInfo>& 
     auto *att=dynamic_cast<MsgData::attachment_data*>(av.get());
     if(!att)
         return;
-    bt.diff_applied=true;
-    bt.diff_applied_hash=bi->getHash();
+    rl.diff_applied=true;
+    rl.diff_applied_hash=bi->getHash();
     apply_diffs(bi);
 }
 
@@ -155,8 +157,8 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
     // Если мы уже исполняли этот раунд сами, применять диффы нельзя:
     // получится двойное изменение состояния (исполнение + применение).
     {
-        auto &btc=l_blocks[b->prev_root];
-        if(btc.processed)
+        const int64_t ep=b->heart_beat->new_epoch;
+        if(local_round(ep).processed)
         {
             logNode("apply_diffs: we already executed this round -> skip apply (block=%s)",
                     b->getHash().str().c_str());
@@ -166,12 +168,12 @@ void Node::Service::apply_diffs(const REF_getter<MsgData::BlockInfo>& b)
     // If we have the active offer for this round, its diff attachment must
     // belong to that offer.  (No offer certificate exists in v2.)
     {
-        auto &btc=l_blocks[b->prev_root];
-        if(btc.pushOfferREQ.valid() && b->offer_hash != btc.pushOfferREQ->getHash())
+        auto active=slot_offer(b->heart_beat->new_epoch);
+        if(active.valid() && b->offer_hash != active->getHash())
         {
             logNode("apply_diffs: att %s из чужого оффера (%s != %s) -> skip",
                     b->att_data_hash.str().c_str(), b->offer_hash.str().c_str(),
-                    btc.pushOfferREQ->getHash().str().c_str());
+                    active->getHash().str().c_str());
             return;
         }
     }
@@ -292,6 +294,7 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
     MUTEX_INSPECTOR;
     auto mf=getMetaFull();
     auto info=ba->blockInfo;
+    const int64_t old_epoch=epoch_current();
 
     if(this_node_name==mf->leader().name)
     {
@@ -388,16 +391,18 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
 
     prev_block=ba;
     last_block_commit_time=iUtils->getNow();
+    // Keep the committed head certificate fetchable by lagging peers.
+    data_cache_add(ba->getHash(),ba);
     if(!ba->abort_cert.valid())
         broadcast_MsgEvent_via_broadcaster(ba.get(), mf->tree_all_nodes);
     hb_lock_clear("commit");
     abort_states.clear();
     abort_offers_sent.clear();
     signed_abort_targets.clear();
-    // Точечная чистка кеша по известному хешу: дифф блока уже применён в состояние.
-    if (hour_cache.opened() && prev_block.valid() && prev_block->blockInfo.valid()
-        && prev_block->blockInfo->att_data_hash.container.size())
-        hour_cache.erase(prev_block->blockInfo->att_data_hash.container);
+    // Drop heights older than the retained window (default: keep last committed
+    // and current active).  Slot 3 alone is left for a node that missed exactly
+    // one block; older nodes synchronise.
+    cleanup_slot_cache(old_epoch, epoch_current());
     // Диагностика памяти: раз в 10 эпох на каждой ноде (временно, для поиска утечки).
     if(prev_block.valid()
        && prev_block->blockInfo.valid()
@@ -460,20 +465,21 @@ void Node::Service::commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT
         for (auto &fn : filter_NodeMsgREQ)
             for (auto &ft : fn.second)
                 filter_seq += ft.second.size();
-        logNode("MEMSTAT epoch=%lld rss=%ldMB heap=%ldMB mmap=%ldMB arena=%ldMB memtables=%ldMB blockcache=%ldMB readers=%ldMB pool=%zu data_cache=%zu hb_blocks=%zu l_blocks=%zu block_meta=%zu evq=%zu hc_cf=%zu hc_mt=%ldMB hc_bc=%ldMB hc_rd=%ldMB hc_sst=%ldMB slash_nodes=%zu slash_kv=%zu slash_ep=%zu slash_n=%zu sent_ev=%zu filter_n=%zu filter_seq=%zu head_certs=%zu dck=%zu dels=%zu dl=%zu lastsync=%zu",
+        logNode("MEMSTAT epoch=%lld rss=%ldMB heap=%ldMB mmap=%ldMB arena=%ldMB memtables=%ldMB blockcache=%ldMB readers=%ldMB pool=%zu data_cache=%zu hb_blocks=%zu round_local=%zu block_meta=%zu evq=%zu hc_cf=%zu hc_mt=%ldMB hc_bc=%ldMB hc_rd=%ldMB hc_sst=%ldMB slash_nodes=%zu slash_kv=%zu slash_ep=%zu slash_n=%zu sent_ev=%zu filter_n=%zu filter_seq=%zu head_certs=%zu dck=%zu dels=%zu dl=%zu lastsync=%zu",
                 (long long)prev_block->blockInfo->heart_beat->new_epoch, rss/1024,
                 heap_mb, mmap_mb, arena_mb, mt_mb, bc_mb, rd_mb,
                 transaction_pool.size(), data_cache.size(), hb_blocks.size(),
-                l_blocks.size(), block_meta.size(),
+                round_local.size(), block_meta.size(),
                 getPendingCount(), hc_cf, hc_mt_mb, hc_bc_mb, hc_rd_mb, hc_sst_mb,
                 slash_nodes, slash_vers, slash_eps, slash_n, sent_evidence.size(),
                 filter_n, filter_seq, head_certs.size(), data_cache_disk_keys.size(),
                 local_deletes.size(), dl_tasks.size(), last_sync_req_time.size());
     }
-    hb_blocks.erase(ba->blockInfo->heart_beat->getHash());
-    l_blocks.clear();
+    hb_blocks.clear();
+    leader_hb_hash=THASH_id();
+    round_local.clear();
     block_meta.clear();
-    clear_round_journal();
+    // clear_round_journal();
     // tx_sent удалён: см. комментарий в hb.cpp
 
     for (auto &z : att->tx_hashes)
@@ -626,7 +632,6 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
     // отставшая нода никогда не соберёт кворум и не сможет догнать.
 
     auto mf=getMetaFull();
-    auto &bt=l_blocks[prev_root_hash_Z()];
 
     // if(!bt.block_status.valid())
     //     throw CommonError("if(!bt.block_status.valid())");
@@ -681,14 +686,20 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
     // slash_votes as evidence, which is enough for equivocation/abort proofs.
     const bool current_vote = r->blockInfo->prev_root == prev_root_hash_Z()
         && r->blockInfo->heart_beat->new_epoch == epoch_current();
+    REF_getter<MsgData::BlockCERT> bcm;
     if(current_vote)
     {
+        bcm=slot_blockcert(r->blockInfo->heart_beat->new_epoch);
+        if(!bcm.valid())
+            bcm=new MsgData::BlockCERT;
         i128 minstake=i128(0);
         auto vv=cells::getValuesNoCreateConst(root.get(), db_state.get());
         if(vv.valid()) minstake=i128(vv->getValue("validator_min_stake"));
-        {
-            add_accepted(r,r->node_validator,mf.get(),bt.m_ValidateBlockCERT,minstake,r->key_id);
-        }
+        add_accepted(r,r->node_validator,mf.get(),bcm->m_ValidateBlockCERT,minstake,r->key_id);
+        if(!bcm->m_ValidateBlockCERT.empty())
+            slot_put(r->blockInfo->heart_beat->new_epoch,"blockcert",bcm);
+        if(r->node_validator==this_node_name)
+            slot_put(r->blockInfo->heart_beat->new_epoch,"my_block_signature",r);
     }
 
     // Byzantine test hook: on seeing the other candidate for the same chain
@@ -722,20 +733,20 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
     }
 
 #ifdef DEBUG
+    if(bcm.valid())
     {
-        size_t hashes=bt.m_ValidateBlockCERT.size(), votes=0;
+        size_t hashes=bcm->m_ValidateBlockCERT.size(), votes=0;
         std::string hs;
-        for(auto& z:bt.m_ValidateBlockCERT)
+        for(auto& z:bcm->m_ValidateBlockCERT)
         {
             votes+=z.second->node_validators.size();
             hs+=z.first.str().substr(0,8)+":"+std::to_string(z.second->node_validators.size())+" ";
         }
         logNode("votes: hashes=%zu total=%zu [%s]", hashes, votes, hs.c_str());
-        
     }
 #endif
-    if(current_vote)
-        persist_round_journal(r->node_validator == this_node_name);
+    // if(current_vote)
+    //     persist_round_journal(r->node_validator == this_node_name);
 
     sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_VALIDATE_BLOCK_END,NULL,NULL,0.05,this));
 
@@ -743,144 +754,279 @@ bool Node::Service::ValidateBlockRSP(const MsgData::ValidateBlockRSP *r, const N
     return true;
 }
 
+bool Node::Service::merge_blockcert_cert(int64_t height,
+                                          const REF_getter<MsgData::ValidateBlockCERT>& cert)
+{
+    if(!cert.valid() || !cert->blockInfo.valid() || !cert->blockInfo->heart_beat.valid())
+        return false;
+    if(cert->blockInfo->prev_root != prev_root_hash_Z()
+       || cert->blockInfo->heart_beat->new_epoch != height)
+        return false;
+    auto mf=getMetaFull();
+    bool in_full=false, in_com=false;
+    if(!verify_block_cert_level(cert,mf.get(),&in_full,&in_com))
+        return false;
+
+    auto bcm=slot_blockcert(height);
+    if(!bcm.valid())
+        bcm=new MsgData::BlockCERT;
+    const THASH_id key=cert->blockInfo->getHash();
+    auto it=bcm->m_ValidateBlockCERT.find(key);
+    bool changed=false;
+    if(it==bcm->m_ValidateBlockCERT.end())
+    {
+        bcm->m_ValidateBlockCERT[key]=cert;
+        changed=true;
+    }
+    else
+    {
+        auto cur=it->second;
+        if(!cur.valid() || !cur->blockInfo.valid() || cur->getHash()==cert->getHash())
+            return false;
+        bool cur_full=false, cur_com=false;
+        bool cur_ok=verify_block_cert_level(cur,mf.get(),&cur_full,&cur_com);
+        bool replace=!cur_ok;
+        if(cur_ok)
+        {
+            const int in_rank=(in_full?2:0)+(in_com?1:0);
+            const int cur_rank=(cur_full?2:0)+(cur_com?1:0);
+            auto is_superset=[](const std::map<NODE_id,uint32_t>& a,
+                                const std::map<NODE_id,uint32_t>& b) {
+                for(auto &z: b)
+                {
+                    auto it=a.find(z.first);
+                    if(it==a.end() || it->second!=z.second)
+                        return false;
+                }
+                return true;
+            };
+            const bool in_sup=is_superset(cert->node_validators,cur->node_validators);
+            const bool cur_sup=is_superset(cur->node_validators,cert->node_validators);
+            if(in_rank>cur_rank)
+                replace=true;
+            else if(in_rank==cur_rank)
+            {
+                if(in_sup && !cur_sup)
+                    replace=true;
+                else if(cert->node_validators.size()>cur->node_validators.size())
+                    replace=true;
+            }
+        }
+        if(replace)
+        {
+            bcm->m_ValidateBlockCERT[key]=cert;
+            changed=true;
+        }
+    }
+    if(changed)
+        slot_put(height,"blockcert",bcm);
+    return changed;
+}
+
+void Node::Service::try_commit_block_cert(const REF_getter<MsgData::ValidateBlockCERT>& cert)
+{
+    if(!cert.valid() || !cert->blockInfo.valid() || !cert->blockInfo->heart_beat.valid())
+        return;
+    if(cert->blockInfo->prev_root != prev_root_hash_Z()
+       || cert->blockInfo->heart_beat->new_epoch != epoch_current())
+        return;
+    const THASH_id att_hash=cert->blockInfo->att_data_hash;
+    if(att_hash.container.empty())
+        return;
+    auto av=data_cache_get(att_hash);
+    if(av.valid())
+    {
+        auto *att=dynamic_cast<MsgData::attachment_data*>(av.get());
+        if(att)
+            commit_block_cert_if_current(cert, REF_getter<MsgData::attachment_data>(att));
+        return;
+    }
+    auto mf=getMetaFull();
+    std::string ip;
+    for(auto &z: cert->node_validators)
+    {
+        auto p=mf->getIP(z.first);
+        if(p && !p->empty()) { ip=*p; break; }
+    }
+    if(ip.empty())
+    {
+        auto p=mf->getIP(mf->leader().name);
+        if(p) ip=*p;
+    }
+    if(ip.empty())
+        return;
+    for(auto &z: dl_tasks)
+        if(z.second.need==att_hash)
+            return;
+    async_dl(att_hash, ip, [this,cert,att_hash](bool ok)->void {
+        if(!ok) return;
+        auto av2=data_cache_get(att_hash);
+        auto *att=dynamic_cast<MsgData::attachment_data*>(av2.get());
+        if(att)
+            commit_block_cert_if_current(cert, REF_getter<MsgData::attachment_data>(att));
+    });
+}
+
+void Node::Service::try_stage_block_cert(const REF_getter<MsgData::ValidateBlockCERT>& cert)
+{
+    if(!cert.valid() || !cert->blockInfo.valid() || !cert->blockInfo->heart_beat.valid())
+        return;
+    if(cert->blockInfo->prev_root != prev_root_hash_Z()
+       || cert->blockInfo->heart_beat->new_epoch != epoch_current())
+        return;
+    const THASH_id att_hash=cert->blockInfo->att_data_hash;
+    if(att_hash.container.empty())
+        return;
+    auto av=data_cache_get(att_hash);
+    if(av.valid())
+    {
+        apply_certified_block(cert->blockInfo);
+        return;
+    }
+    auto mf=getMetaFull();
+    std::string ip;
+    for(auto &z: cert->node_validators)
+    {
+        auto p=mf->getIP(z.first);
+        if(p && !p->empty()) { ip=*p; break; }
+    }
+    if(ip.empty()) return;
+    for(auto &z: dl_tasks)
+        if(z.second.need==att_hash)
+            return;
+    async_dl(att_hash, ip, [this,cert,att_hash](bool ok)->void {
+        if(!ok) return;
+        auto av2=data_cache_get(att_hash);
+        auto *att=dynamic_cast<MsgData::attachment_data*>(av2.get());
+        if(att)
+            apply_certified_block(cert->blockInfo);
+    });
+}
+
+void Node::Service::try_stage_offer_candidate()
+{
+    auto mf=getMetaFull();
+    if(mf->isMemberCommitte(this_node_name))
+        return;
+    const int64_t ep=epoch_current();
+    auto &rl=local_round(ep);
+    if(rl.processed || rl.diff_applied)
+        return;
+    auto offer=slot_offer(ep);
+    if(!offer.valid())
+        return;
+    auto bc=slot_blockcert(ep);
+    if(!bc.valid())
+        return;
+    const THASH_id oh=offer->getHash();
+    for(auto &z: bc->m_ValidateBlockCERT)
+    {
+        auto c=z.second;
+        if(!c.valid() || !c->blockInfo.valid() || !c->blockInfo->heart_beat.valid())
+            continue;
+        if(c->blockInfo->offer_hash != oh
+           || c->blockInfo->prev_root != prev_root_hash_Z()
+           || c->blockInfo->heart_beat->new_epoch != ep)
+            continue;
+        try_stage_block_cert(c);
+        return;
+    }
+}
+
+void Node::Service::ensure_cached_cert_progress()
+{
+    const int64_t ep=epoch_current();
+    auto bc=slot_blockcert(ep);
+    if(!bc.valid())
+        return;
+    auto mf=getMetaFull();
+    THASH_id wc,wa;
+    bool qc=false,qa=false;
+    round_quorum(mf.get(),wc,qc,wa,qa);
+    if(qa && wa.container.size())
+    {
+        auto it=bc->m_ValidateBlockCERT.find(wa);
+        if(it!=bc->m_ValidateBlockCERT.end() && it->second.valid())
+        {
+            try_commit_block_cert(it->second);
+            return;
+        }
+    }
+    if(qc && wc.container.size())
+    {
+        auto it=bc->m_ValidateBlockCERT.find(wc);
+        if(it!=bc->m_ValidateBlockCERT.end() && it->second.valid())
+            try_stage_block_cert(it->second);
+        return;
+    }
+    // A non-committee validator may still need to apply a candidate from the
+    // offer it received even when the committee is split and no committee
+    // certificate can form.  One valid vote is enough to supply BlockInfo.
+    try_stage_offer_candidate();
+}
+
+bool Node::Service::BlockCERT(const MsgData::BlockCERT* r,
+                              const NODE_id & src_node, const route_t& route)
+{
+    MUTEX_INSPECTOR;
+    if(!r)
+        return true;
+    auto mf=getMetaFull();
+    const int64_t ep=epoch_current();
+    for(auto &z: r->m_ValidateBlockCERT)
+    {
+        auto c=z.second;
+        if(!c.valid() || !c->blockInfo.valid() || !c->blockInfo->heart_beat.valid())
+            continue;
+        if(c->blockInfo->prev_root != prev_root_hash_Z()
+           || c->blockInfo->heart_beat->new_epoch != ep)
+            continue;
+        bool full=false, committee=false;
+        if(!verify_block_cert_level(c,mf.get(),&full,&committee))
+            continue;
+        merge_blockcert_cert(ep,c);
+    }
+    ensure_cached_cert_progress();
+    return true;
+}
+
 void Node::Service::ALARM_VALIDATE_BLOCK_END()
 {
-    // logNode("void Node::Service::ALARM_VALIDATE_BLOCK_END()");
+    MUTEX_INSPECTOR;
     auto mf=getMetaFull();
-    auto &bt=l_blocks[prev_root_hash_Z()];
-    THASH_id winner_all;
-    THASH_id winner_com;
+    const int64_t ep=epoch_current();
+    auto bc=slot_blockcert(ep);
+    THASH_id winner_all, winner_com;
     bool quorum_committe=false;
     bool quorum_all=false;
     round_quorum(mf.get(), winner_com, quorum_committe, winner_all, quorum_all);
 
     DBG(logNode("ALARM_VALIDATE_BLOCK_END: quorum_committe %d",quorum_committe));
     DBG(logNode("ALARM_VALIDATE_BLOCK_END: quorum_all %d",quorum_all));
-    if(!mf->isMemberCommitte(this_node_name) && !bt.diff_applied)
+    if(bc.valid() && quorum_all && winner_all.container.size())
     {
-        // Every validator must be able to cast a block vote, including when
-        // the committee itself is split and can never form quorum_committe.
-        // A non-committee node validates the attachment of the offer it
-        // actually received; fall back to the best committee candidate only
-        // when it has no active offer of its own.
-        REF_getter<MsgData::BlockInfo> cand;
-        if(bt.pushOfferREQ.valid())
+        auto it=bc->m_ValidateBlockCERT.find(winner_all);
+        if(it!=bc->m_ValidateBlockCERT.end() && it->second.valid())
         {
-            const auto oh=bt.pushOfferREQ->getHash();
-            for(auto& z: bt.m_ValidateBlockCERT)
-            {
-                auto &bi=z.second->blockInfo;
-                if(!bi.valid() || !bi->heart_beat.valid())
-                    continue;
-                if(bi->offer_hash != oh
-                   || bi->prev_root != prev_root_hash_Z()
-                   || bi->heart_beat->new_epoch != epoch_current())
-                    continue;
-                cand=bi;
-                break;
-            }
-        }
-        if(!cand.valid() && quorum_committe && winner_com.container.size()
-           && bt.m_ValidateBlockCERT.count(winner_com))
-            cand=bt.m_ValidateBlockCERT[winner_com]->blockInfo;
-        if(cand.valid())
-        {
-            if(data_cache_get(cand->att_data_hash).valid())
-            {
-                bt.diff_applied=true;
-                bt.diff_applied_hash=cand->getHash();
-                apply_diffs(cand);
-                DBG(logNode("apply_diffs"));
-            }
-            else
-            {
-                logNode("apply_diffs: waiting for attachment %s",
-                        cand->att_data_hash.str().c_str());
-                // A restarted or newly caught-up node may only have the vote
-                // certificate, not the attachment.  Fetch it by hash from a
-                // signer; the old RoundJournal network path used to carry it.
-                bool inflight=false;
-                for(auto &z: dl_tasks)
-                    if(z.second.need==cand->att_data_hash)
-                    {
-                        inflight=true;
-                        break;
-                    }
-                if(!inflight)
-                {
-                    std::string ip;
-                    for(auto &z: bt.m_ValidateBlockCERT)
-                    {
-                        auto &c=z.second;
-                        if(!c.valid() || !c->blockInfo.valid()
-                           || c->blockInfo->getHash()!=cand->getHash())
-                            continue;
-                        for(auto &n: c->node_validators)
-                        {
-                            auto p=mf->getIP(n.first);
-                            if(p && !p->empty())
-                            {
-                                ip=*p;
-                                break;
-                            }
-                        }
-                        if(!ip.empty())
-                            break;
-                    }
-                    if(ip.empty())
-                    {
-                        auto p=mf->getIP(mf->leader().name);
-                        if(p)
-                            ip=*p;
-                    }
-                    if(!ip.empty())
-                    {
-                        auto att_hash=cand->att_data_hash;
-                        async_dl(att_hash, ip, [this,att_hash](bool ok)->void {
-                            if(!ok)
-                                return;
-                            auto av2=data_cache_get(att_hash);
-                            auto *att=dynamic_cast<MsgData::attachment_data*>(av2.get());
-                            if(att)
-                                sendEvent(ServiceEnum::Timer,
-                                          new timerEvent::ResetAlarm(timers::ALARM_VALIDATE_BLOCK_END,
-                                                                     NULL,NULL,0.05,this));
-                        });
-                    }
-                }
-            }
-        }
-    }
-    // In v2 every validator votes, so the committee winner and the total
-    // winner may legitimately differ while no quorum certificate exists.
-    // Safety is decided by quorum_all / the no-quorum abort proof, not by
-    // comparing these two local maxima.
-    if(!winner_com.container.size())
-        winner_com=winner_all;
-    if(quorum_all)
-    {
-        DBG(logNode("quorum_all"));
-        auto &ba=bt.m_ValidateBlockCERT[winner_all];
-        if(ba->blockInfo->prev_root!=prev_root_hash_Z())
-        {
-            logNode("if(ba->blockInfo->prev_root!=prev_root_hash_Z())");
+            try_commit_block_cert(it->second);
             return;
         }
-        auto d=data_cache_get(ba->blockInfo->att_data_hash);
-        if(!d.valid())
-            { logNode("finalize: no att_data -> skip"); return; }
-        auto *att=dynamic_cast<MsgData::attachment_data*> (d.get());
-        if(!att)
-            { logNode("finalize: cached is not attachment_data -> skip"); return; }
-        finalize_round(att,ba);
     }
-    else 
+    if(bc.valid() && quorum_committe && winner_com.container.size())
     {
-        DBG(logNode("ALARM_VALIDATE_BLOCK_END: !quorum_all"));
-        maybe_create_abort_offer();
+        auto it=bc->m_ValidateBlockCERT.find(winner_com);
+        if(it!=bc->m_ValidateBlockCERT.end() && it->second.valid())
+            try_stage_block_cert(it->second);
     }
+    else
+    {
+        try_stage_offer_candidate();
+    }
+    // Safety is decided by quorum_all / the no-quorum abort proof, not by
+    // comparing committee and total local maxima.  A full certificate commits
+    // above; otherwise the round may be aborted by the complete no-quorum proof.
+    maybe_create_abort_offer();
 }
-
 
 void Node::Service::commit_block_cert_if_current(const REF_getter<MsgData::ValidateBlockCERT>& cert,
                                                  const REF_getter<MsgData::attachment_data>& att)
@@ -888,35 +1034,35 @@ void Node::Service::commit_block_cert_if_current(const REF_getter<MsgData::Valid
     MUTEX_INSPECTOR;
     if(!att.valid() || !cert.valid() || !cert->blockInfo.valid())
         return;
-    if(!prev_block.valid()
-       || cert->blockInfo->heart_beat->new_epoch != epoch_current()
+    if(cert->blockInfo->heart_beat->new_epoch != epoch_current()
        || cert->blockInfo->prev_root != prev_root_hash_Z())
         return;
-    auto &bt=l_blocks[prev_root_hash_Z()];
-    if(bt.processed || bt.diff_applied)
+    auto mf=getMetaFull();
+    const int64_t ep=epoch_current();
+    auto &rl=local_round(ep);
+    if(rl.processed || rl.diff_applied)
     {
         // A split can make a non-committee validator apply the losing
         // candidate first.  If a different candidate's certificate wins,
         // roll back the pending batch to the base and apply the winner
         // before committing; otherwise commitFinalBlock would refuse the
         // batch because its root belongs to the losing block.
-        auto mf=getMetaFull();
-        if(!mf->isMemberCommitte(this_node_name) && bt.diff_applied
-           && bt.diff_applied_hash.container.size()
-           && bt.diff_applied_hash != cert->blockInfo->getHash())
+        if(!mf->isMemberCommitte(this_node_name) && rl.diff_applied
+           && rl.diff_applied_hash.container.size()
+           && rl.diff_applied_hash != cert->blockInfo->getHash())
         {
             logNode("commit: switch applied block %s -> cert %s",
-                    bt.diff_applied_hash.str().c_str(),
+                    rl.diff_applied_hash.str().c_str(),
                     cert->blockInfo->getHash().str().c_str());
             root=getRoot(db_state.get(), prev_block);
             db_to_save_Z.clear();
             local_deletes.clear();
-            bt.diff_applied=false;
-            bt.diff_applied_hash=THASH_id();
-            bt.pushOfferREQ=nullptr;
+            rl.diff_applied=false;
+            rl.diff_applied_hash=THASH_id();
+            slot_erase(ep,"offer");
             apply_diffs(cert->blockInfo);
-            bt.diff_applied=true;
-            bt.diff_applied_hash=cert->blockInfo->getHash();
+            rl.diff_applied=true;
+            rl.diff_applied_hash=cert->blockInfo->getHash();
         }
         commitFinalBlock(cert, att);
     }
@@ -934,96 +1080,15 @@ bool Node::Service::ValidateBlockCERT(const MsgData::ValidateBlockCERT* r, const
         return true;
     data_cache_add(r->getHash(),r);
 
-    if(!full)
-    {
-        // Committee quorum proves that the block diff may be executed/voted
-        // on, but it is not finality.  Store the proof for periodic
-        // rebroadcast and apply its attachment; only a full certificate may
-        // commit.  The final certificate can arrive later and is handled by
-        // the full path below.
-        if(committee && prev_block.valid()
-           && r->blockInfo->heart_beat->new_epoch == epoch_current()
-           && r->blockInfo->prev_root == prev_root_hash_Z())
-        {
-            auto cert=REF_getter<MsgData::ValidateBlockCERT>(r);
-            auto &bt=l_blocks[prev_root_hash_Z()];
-            if(!bt.stage_cert.valid() || bt.stage_cert->getHash()!=cert->getHash())
-            {
-                bt.stage_cert=cert;
-                bt.last_cert_broadcast=TIME_mks{};
-                bt.last_cert_broadcast_hash=THASH_id();
-                logNode("BlockCERT stage: committee quorum for block=%s epoch=%lld",
-                        cert->blockInfo->getHash().str().c_str(),
-                        (long long)cert->blockInfo->heart_beat->new_epoch);
-            }
-            auto att_hash=r->blockInfo->att_data_hash;
-            if(!att_hash.container.empty())
-            {
-                auto av=data_cache_get(att_hash);
-                if(av.valid())
-                    apply_certified_block(r->blockInfo);
-                else
-                {
-                    auto it=r->node_validators.begin();
-                    if(it!=r->node_validators.end())
-                    {
-                        bool inflight=false;
-                        for(auto &z: dl_tasks)
-                            if(z.second.need==att_hash)
-                            {
-                                inflight=true;
-                                break;
-                            }
-                        auto ip=mf->getIP(it->first);
-                        if(ip && !inflight)
-                            async_dl(att_hash, *ip, [this,cert,att_hash](bool ok)->void {
-                                if(!ok)
-                                    return;
-                                auto av2=data_cache_get(att_hash);
-                                auto *att=dynamic_cast<MsgData::attachment_data*>(av2.get());
-                                if(att)
-                                    apply_certified_block(cert->blockInfo);
-                            });
-                    }
-                }
-            }
-        }
-        return true;
-    }
-
-    // A valid certificate for the next block is enough to commit even if this
-    // node missed the offer or did not aggregate the votes itself.  We still
-    // need the attachment_data to apply its diffs; fetch it by hash if needed.
-    if(prev_block.valid()
-       && r->blockInfo->heart_beat->new_epoch == epoch_current()
-       && r->blockInfo->prev_root == prev_root_hash_Z()
-       && !r->blockInfo->att_data_hash.container.empty())
+    // The current height goes into the local BlockCERT map.  Full and
+    // committee certificates are then advanced by the same path as a map
+    // received over the network; partial certs are just evidence/votes.
+    if(r->blockInfo->heart_beat->new_epoch == epoch_current()
+       && r->blockInfo->prev_root == prev_root_hash_Z())
     {
         auto cert=REF_getter<MsgData::ValidateBlockCERT>(r);
-        auto att_hash=r->blockInfo->att_data_hash;
-        auto av=data_cache_get(att_hash);
-        if(av.valid())
-        {
-            auto *att=dynamic_cast<MsgData::attachment_data*>(av.get());
-            if(att)
-                commit_block_cert_if_current(cert, REF_getter<MsgData::attachment_data>(att));
-            return true;
-        }
-        // Request the attachment from one of the certificate signers.
-        auto it=r->node_validators.begin();
-        if(it==r->node_validators.end())
-            return true;
-        auto ip=mf->getIP(it->first);
-        if(!ip)
-            return true;
-        async_dl(att_hash, *ip, [this,cert,att_hash](bool ok)->void {
-            if(!ok)
-                return;
-            auto av2=data_cache_get(att_hash);
-            auto *att=dynamic_cast<MsgData::attachment_data*>(av2.get());
-            if(att)
-                commit_block_cert_if_current(cert, REF_getter<MsgData::attachment_data>(att));
-        });
+        merge_blockcert_cert(epoch_current(), cert);
+        ensure_cached_cert_progress();
         return true;
     }
 

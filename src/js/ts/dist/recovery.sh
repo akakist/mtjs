@@ -69,17 +69,20 @@ count_aborts() {
 count_requests() {
     grep -h 'GetRoundREQ: request' node_*.log 2>/dev/null | wc -l
 }
-journal_persist_count() {
-    grep -h -c 'RoundJournal persisted' node_*.log 2>/dev/null | awk '{s+=$1} END {print s+0}'
+round_state_persist_count() {
+    grep -h -c 'RoundState persisted' node_*.log 2>/dev/null | awk '{s+=$1} END {print s+0}'
 }
-wait_journal_persist() {
+wait_round_state_persist() {
     local before="$1" total
     for _ in $(seq 1 3000); do
-        total="$(journal_persist_count)"
+        total="$(round_state_persist_count)"
         [ "$total" -gt "$before" ] && return 0
         sleep 0.02
     done
     return 1
+}
+round_state_load_count() {
+    grep -h -c 'RoundState loaded' node_*.log 2>/dev/null | awk '{s+=$1} END {print s+0}'
 }
 
 fail() {
@@ -285,19 +288,20 @@ fi
 echo "recovery: OK stalls=${#KILLED[@]} height $STALL_H -> $H, requests $REQUESTS_BEFORE -> $REQUESTS_AFTER, aborts unchanged"
 
 # Second phase: freeze the live chain at a freshly persisted active round,
-# then kill all ten nodes and restart them.  The journal marker is polled at
+# then kill all ten nodes and restart them.  The round-state marker is polled at
 # 20ms; SIGSTOP all nodes immediately, then SIGKILL, so no block can commit
 # between the marker and the stop.
 echo "recovery: full-restart phase"
 ABORTS_STAGE_BEFORE="$(count_aborts)"
 REQUESTS_STAGE_BEFORE="$(count_requests)"
-JSTART="$(journal_persist_count)"
-wait_journal_persist "$JSTART" || fail "no RoundJournal persisted before full restart"
+LOADED_BEFORE="$(round_state_load_count)"
+JSTART="$(round_state_persist_count)"
+wait_round_state_persist "$JSTART" || fail "no RoundState persisted before full restart"
 STALL2_H="$(chain_height)"
 if [ -z "$STALL2_H" ]; then
     STALL2_H="$(log_chain_height)"
 fi
-echo "recovery: freezing all nodes at height $STALL2_H after journal persist"
+echo "recovery: freezing all nodes at height $STALL2_H after round-state persist"
 for i in $(seq 0 $((NODES - 1))); do
     p="${PIDS[$i]:-}"
     [ -n "$p" ] && kill -STOP "$p" 2>/dev/null || true
@@ -315,6 +319,6 @@ ABORTS_STAGE_AFTER="$(count_aborts)"
 REQUESTS_STAGE_AFTER="$(count_requests)"
 [ "$ABORTS_STAGE_AFTER" = "$ABORTS_STAGE_BEFORE" ] \
     || fail "full restart created an abort (before=$ABORTS_STAGE_BEFORE after=$ABORTS_STAGE_AFTER)"
-LOADED="$(grep -h -c 'RoundJournal loaded' node_*.log 2>/dev/null | awk '{s+=$1} END {print s+0}')"
-[ "$LOADED" -gt 0 ] || fail "no node loaded a RoundJournal on full restart"
-echo "recovery: full restart OK height $STALL2_H -> $H, loaded journals=$LOADED, requests $REQUESTS_STAGE_BEFORE -> $REQUESTS_STAGE_AFTER, aborts $ABORTS_STAGE_BEFORE -> $ABORTS_STAGE_AFTER"
+LOADED="$(round_state_load_count)"
+[ "$LOADED" -gt "$LOADED_BEFORE" ] || fail "no node reloaded a saved round state on full restart"
+echo "recovery: full restart OK height $STALL2_H -> $H, loaded round states $LOADED_BEFORE -> $LOADED, requests $REQUESTS_STAGE_BEFORE -> $REQUESTS_STAGE_AFTER, aborts $ABORTS_STAGE_BEFORE -> $ABORTS_STAGE_AFTER"

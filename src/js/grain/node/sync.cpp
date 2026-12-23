@@ -148,6 +148,7 @@ bool Node::Service::syncGetGranulesREQ(const bcEvent::syncGetGranulesREQ*e)
 bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
 {
     logNode("syncGetGranulesRSP");
+    const int64_t old_epoch=epoch_current();
     sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_SYNC_WATCHDOG,NULL,NULL,SYNC_WATCHDOG_SEC,this));
     // root->replaceLeafNoCreate()
     // getByPathNoCreate()
@@ -206,7 +207,7 @@ bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
             sync_in_progress=false;
             sync_full=true;
             sync_fresh_root=false;
-            l_blocks.clear();
+            round_local.clear();
             block_meta.clear();
             root=getRoot(db_state.get(),prev_block);
             return true;
@@ -251,13 +252,17 @@ bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
         if(new_pb.valid())
         {
             prev_block=new_pb;
+            data_cache_add(prev_block->getHash(),prev_block);
             // After catching up, probe the current unfinalized round
             // immediately instead of waiting for the next commit timeout.
             last_block_commit_time=TIME_mks{};
             hb_lock_clear("sync");
-            l_blocks.clear();
+            round_local.clear();
+            hb_blocks.clear();
+            leader_hb_hash=THASH_id();
+            cleanup_slot_cache(old_epoch, epoch_current());
             block_meta.clear();
-            clear_round_journal();
+            // clear_round_journal();
             logNode("sync: done epoch=%lld root=%s",
                     (long long)prev_block->blockInfo->heart_beat->new_epoch,
                     prev_root_hash_Z().str().c_str());
@@ -268,9 +273,13 @@ bool Node::Service::syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m)
         {
             // Синк по head-серту: корень сошёлся -> фиксируем этот блок.
             prev_block = sync_target;
+            data_cache_add(prev_block->getHash(),prev_block);
             hb_lock_clear("sync");
             sync_target = nullptr;
-            l_blocks.clear();
+            round_local.clear();
+            hb_blocks.clear();
+            leader_hb_hash=THASH_id();
+            cleanup_slot_cache(old_epoch, epoch_current());
             block_meta.clear();
             logNode("sync: done, prev_block adopted from head cert epoch=%lld",
                     (long long)prev_block->blockInfo->heart_beat->new_epoch);

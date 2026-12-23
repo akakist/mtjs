@@ -16,6 +16,8 @@ const char *msgName(int id)
         return "BlockInfo";
     case msgid::ValidateBlockCERT:
         return "ValidateBlockCERT";
+    case msgid::BlockCERT:
+        return "BlockCERT";
     case msgid::GetTxREQ:
         return "GetTxREQ";
     case msgid::GetTxRSP:

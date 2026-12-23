@@ -1,13 +1,15 @@
 # CONSENSUS-V2 — leader-signed offer, one block vote, abort by no-quorum
 
-Status: v2 active path implemented: one-round tx collection, leader Ed25519
-signed offer, broadcast ValidateBlockRSP/ValidateBlockCERT, abort
-target/evidence/offer/vote/cert, l_blocks keyed by prev_root, and durable
-own-vote fences in an infinite cache CF. The old BlockStart/PushOffer cert
-handlers remain as dead transitional code and are not used by the active
-flow. Remaining items are in section 5. This document supersedes the old
-`BlockStartCERT` / `PushOfferCERT` flow described in `CONSENSUS.md`; the old
-spec is kept for reference, not as the target flow.
+Status: v2 active path implemented: per-height infinite slots (`<height>/hb`,
+`<height>/offer`, `<height>/blockcert`, own signatures), one HB/one active
+offer per height, leader Ed25519 signed offer, `HeartBeatREQ` with head-cert
+catch-up, broadcast `ValidateBlockRSP`/`BlockCERT` maps, abort
+target/evidence/offer/vote/cert, and durable own-vote fences in the infinite
+cache CF. `l_blocks` and the local `RoundJournal` were removed. The old
+BlockStart/PushOffer cert handlers remain as dead transitional message types
+and are not dispatched. Remaining items are in section 5. This document
+supersedes the old `BlockStartCERT` / `PushOfferCERT` flow described in
+`CONSENSUS.md`; the old spec is kept for reference, not as the target flow.
 
 ## 1. Model
 
@@ -213,11 +215,10 @@ is accepted. Different targets at one height are a fork.
    attachment; this is still a pending/preserve-rollback step until final
    `ValidateBlockCERT`. Later only the leader may broadcast attachments, with
    fetch by hash on demand.
-7. **No `hb_lock`/`l_blocks` consensus gate.** `l_blocks` is keyed by
-   `prev_root`, not `(prev_root, round)`. If a local `hb_lock` remains for
-   the leader's tx/offer start, it is a local timer/liveness guard only: it
-   must not block offer receive, execution, `ValidateBlockRSP`, attachments,
-   or abort. It is released by commit or alarm; no hard-voted boolean.
+7. **No `l_blocks` consensus gate.** Consensus objects live in the
+   per-height infinite slots; only ephemeral execution flags and rebroadcast
+   timers remain in the in-memory `round_local` map. The slot cache is not the
+   finality source: a full `ValidateBlockCERT` is.
 8. **No BlockStart/Offer certificates.** The set of tx responders is not a
    quorum. There is no `BlockStartCERT`, no `PushOfferRSP`, no
    `PushOfferCERT`, and no `offer_cert` in rewards.
@@ -227,10 +228,10 @@ is accepted. Different targets at one height are a fork.
 - The round leader collects tx and signs the offer. Once the offer is
   published, its role is coordination only.
 - A new leader must not create a second offer for a height that already has
-  an active offer: `PushOfferREQ` keeps only the first offer, while
-  `GetTxREQ` rejects a different HB once an active offer/stage certificate is
-  known. The new leader waits for the existing offer via periodic rebroadcast
-  (or misses the slot) instead of gathering tx quorum for a split offer.
+  an active offer: `PushOfferREQ` rejects any different offer, and a receiver
+  ignores `HeartBeatREQ` once the offer exists. The new leader continues the
+  existing offer via periodic rebroadcast; if it lacks the previous HB, it
+  skips the round rather than creating a split HB.
 - A leader creates its offer only after tx quorum. Periodic `PushOffer` is
   used before committee quorum; periodic `BlockCERT` (stage and full) after
   it. While a round is stalled, small stage objects are retransmitted
@@ -240,16 +241,17 @@ is accepted. Different targets at one height are a fork.
 - A leader equivocation evidence is two leader-signed offers at the same
   base/epoch/round with different `offer_hash`. It is leader fault evidence;
   it does not replace no-quorum proof for abort. Leader slashing evidence is
-  still an open item.
+  still an open item. `BlockCERT` maps are compared with the local map and
+  only verified stronger certificates are merged; the leader-provided map is
+  never trusted without signature/quorum checks.
 
 ## 5. Open / follow-up items
 
 - Slashing evidence for block equivocation and leader equivocation; current
   `SlashEvidence` only covers `ValidateBlockRSP`.
-- Moving/removing `leader` from `HeartBeatREQ` (the offer now has its own
-  `leader` field).
-- Removing `BlockStartREQ/RSP/CERT`, `PushOfferRSP/CERT` and the old
-  `blockStartCERT_hash` field and handlers.
+- `leader` was removed from `HeartBeatREQ`; the offer carries its own
+  `leader`. Message types for the old BlockStart flow still exist for wire
+  compatibility but are not dispatched.
 - Attachments from leader only.
 - New leader continuation uses the one-offer lock, periodic `PushOffer`/
   `BlockCERT` rebroadcast and the stalled direct retransmission fallback.
@@ -266,12 +268,13 @@ is accepted. Different targets at one height are a fork.
   full split all-signed abort, 50% committee, delayed Byzantine vote,
   block-cert priority, stale abort, multiple abort targets, restart vote cache,
   sync of an abort target.
-- Round recovery after node outages/partitions uses the local durable
-  `RoundJournal`, periodic stage rebroadcasts, own-vote repetition, head-cert
-  repetition and attachment fetch by hash. Network `GetRoundREQ`/journal
-  fanout and its dispatch handlers were removed; the separate-process test is
-  `pipeline.sh --suite recovery`. Requirements, current behavior and
-  remaining gaps are in [docs/grain/recovery.md](docs/grain/recovery.md).
+- Round recovery after node outages/partitions uses the per-height infinite
+  slots, HB/head-cert catch-up, periodic offer/BlockCERT rebroadcasts,
+  own-vote repetition, head-cert repetition and attachment fetch by hash. The
+  local `RoundJournal` and network `GetRoundREQ`/journal fanout were removed;
+  the separate-process test is `pipeline.sh --suite recovery`. Requirements,
+  current behavior and remaining gaps are in
+  [docs/grain/recovery.md](docs/grain/recovery.md).
 - Observed regression issue: `chk-resurrect.js` can reach a block whose
   `apply_diffs` root differs on non-committee nodes and then stall; this
   appears to be the pre-existing contract/diff state issue, not a consensus

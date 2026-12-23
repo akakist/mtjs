@@ -13,15 +13,14 @@ namespace MsgData
         {
 
         }
-        HeartBeatREQ(const THASH_id& _prev_block_hash, int64_t _newepoch,  TIME_mks bs, int _round, const NODE_id& _l, const THASH_id& head_block_cert_):Base(msgid::HeartBeatREQ),
-            prev_root_hash_1(_prev_block_hash), new_epoch(_newepoch),  block_timestamp(bs),round(_round), leader(_l), head_block_cert(head_block_cert_)
+        HeartBeatREQ(const THASH_id& _prev_block_hash, int64_t _newepoch,  TIME_mks bs, int _round, const THASH_id& head_block_cert_):Base(msgid::HeartBeatREQ),
+            prev_root_hash_1(_prev_block_hash), new_epoch(_newepoch),  block_timestamp(bs),round(_round),  head_block_cert(head_block_cert_)
         {
         }
         THASH_id prev_root_hash_1;
         int64_t new_epoch=0;
         TIME_mks block_timestamp;
         int round=0;
-        NODE_id leader;
         THASH_id head_block_cert;
 
         bool equals(const REF_getter<HeartBeatREQ> &a)
@@ -31,7 +30,6 @@ namespace MsgData
                     new_epoch == a->new_epoch &&
                     block_timestamp==a->block_timestamp &&
                     round==a->round &&
-                    leader==a->leader &&
                     head_block_cert==a->head_block_cert;
         }
 
@@ -44,7 +42,6 @@ namespace MsgData
             b<<new_epoch;
             b<<block_timestamp;
             b<<round;
-            b<<leader;
             b<<head_block_cert;
         }
         void unpack(inBuffer& b) final
@@ -55,7 +52,6 @@ namespace MsgData
             b>>new_epoch;
             b>>block_timestamp;
             b>>round;
-            b>>leader;
             b>>head_block_cert;
         }
         static Base* construct()

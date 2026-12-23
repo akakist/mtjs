@@ -41,6 +41,7 @@
 #include "md/md_Abort.h"
 #include "md/md_GetRound.h"
 #include "md/md_RoundJournal.h"
+#include "md/md_BlockCERT.h"
 
 #include "blockMeta.h"
 
@@ -158,7 +159,6 @@ namespace Node
         // (подпись лидера над payload), голый указатель, живёт весь вызов
 
 
-        bool GetTxREQ(const MsgData::GetTxREQ* r, const NODE_id & src_node, const route_t& route);
         bool GetTxRSP(const MsgData::GetTxRSP* r, const NODE_id & src_node, const route_t& route);
         bool PushOfferREQ(const MsgData::PushOfferREQ* r, const NODE_id & src_node, const route_t& route);
         bool TxCollectionREQ(const MsgData::TxCollection* r, const NODE_id & src_node, const route_t& route);
@@ -170,10 +170,10 @@ namespace Node
         bool AbortTargetCERT(const MsgData::AbortTargetCERT* r, const NODE_id & src_node, const route_t& route);
 
         bool BlockDiffValidateREQ(const MsgData::BlockDiffValidateREQ* r, const NODE_id & src_node, const route_t& route);
+        bool HeartBeatREQ(const MsgData::HeartBeatREQ* r, const NODE_id & src_node, const route_t& route);
+        bool BlockCERT(const MsgData::BlockCERT* r, const NODE_id & src_node, const route_t& route);
 
 
-        bool BlockStartREQ(const MsgData::BlockStartREQ* r, const NODE_id & src_node, const route_t& route);
-        bool BlockStartRSP(const MsgData::BlockStartRSP* r, const NODE_id & src_node, const route_t& route);
 
         bool NodeMsgREQ(const bcEvent::NodeMsgREQ* m);
         bool NodeMsgRSP(const bcEvent::NodeMsgRSP* m);
@@ -187,64 +187,31 @@ namespace Node
         void send_NodeMsg_direct(const REF_getter<MsgData::Base>& p, const std::string& ip);
         void pass_NodeMsgRSP(const MsgData::Base *e,const route_t& r);
 
-        bool BlockStartCERT(const MsgData::BlockStartCERT *r, const NODE_id &src_node, const route_t &route);
-
-        bool verify_blockStartCERT(const REF_getter<MsgData::BlockStartCERT>& blockStartCERT);
 
 
-        struct block_leader
+        // Ephemeral per-height execution state.  Consensus objects (HB, active
+        // offer, BlockCERT map, own signatures) live in the infinite slot cache;
+        // this struct only keeps local progress flags and rebroadcast timers.
+        struct round_local_t
         {
-            bool quorum_block_start=false;
-            // std::set<THASH_id> sent_tx;
-
-            REF_getter<MsgData::HeartBeatREQ> hb_0=nullptr;
-            REF_getter<MsgData::BlockStartCERT> blockStartCERT = nullptr;
-
-            REF_getter<MsgData::PushOfferREQ> pushOfferREQ = nullptr;
-            // Every valid offer seen for this (prev_root, epoch).  The active
-            // pointer above is only the one currently being executed; the
-            // journal must retain competing offers for recovery/evidence.
-            std::map<THASH_id, REF_getter<MsgData::PushOfferREQ>> offers;
-            bool pushOfferCERT_sent=false;
-            // один оффер = одно исполнение на (prev_root, round)
             bool processed=false;
-            std::map<THASH_id, REF_getter<MsgData::ValidateBlockCERT> > m_ValidateBlockCERT;
-            // REF_getter<MsgData::BlockStatusREQ> block_status = nullptr;
-            // std::map<THASH_id, REF_getter<bcEvent::NodeMsgREQ>> statuses__Y;
-
-            /// client
-            bool blockStart_replied=false;
-            bool pushOffer_replied=false;
-            bool diff_applied = false;
+            bool diff_applied=false;
             THASH_id diff_applied_hash;
-            // Periodic stage rebroadcasts: PushOffer before committee
-            // quorum, BlockCERT after it.  These are local timers; the payload
-            // is the already-signed object.
             TIME_mks last_offer_broadcast;
             TIME_mks last_cert_broadcast;
             TIME_mks last_vote_broadcast;
             THASH_id last_cert_broadcast_hash;
-            // A valid committee-quorum certificate received from a peer.  It
-            // is an intermediate proof (not finality) and must be repeated so
-            // nodes that missed the offer can apply the certified diff, vote,
-            // and later accept the full certificate.
-            REF_getter<MsgData::ValidateBlockCERT> stage_cert;
-            
         };
+        std::map<int64_t, round_local_t> round_local;
+        round_local_t& local_round(int64_t epoch) { return round_local[epoch]; }
         _db_to_save db_to_save_Z;
+        bool has_committe_quorum(BlockMetaFull* mf, MsgData::BlockCERT *bs);
 
         void TIMER_BLOCK_START();
         void ALARM_BLOCK_START_END();
         void ALARM_TX_DEBOUNCE();
         bool tx_quorum_reached(const THASH_id& hb_hash);
         bool byzantine_env(const char* name) const;
-        bool RoundJournalREQ(const MsgData::RoundJournal* r, const NODE_id &src_node, const route_t& route);
-        REF_getter<MsgData::RoundJournal> make_round_journal();
-        void persist_round_journal(bool force=false);
-        void load_round_journal();
-        void clear_round_journal();
-        void refresh_round_pins(const REF_getter<MsgData::RoundJournal>& j);
-        void promote_round_cache_pins();
 
         // ── v2 abort by complete no-quorum proof ────────────────────────────
         struct abort_state_t
@@ -261,7 +228,7 @@ namespace Node
         std::map<int64_t, THASH_id> signed_abort_targets;
         // Own block votes by epoch.  This is the first, in-memory part of the
         // durable vote journal; it prevents signing a second blockInfo even if
-        // l_blocks is cleared by a late commit.
+        // local round state is cleared by a late commit.
         std::map<int64_t, THASH_id> my_block_votes;
         std::set<int64_t> byzantine_double_signed;
         bool has_current_block_votes();
@@ -273,8 +240,7 @@ namespace Node
         std::map<THASH_id, REF_getter<MsgData::PushOfferREQ>> pending_offers;
         void process_pending_offers();
         // Select the single execution offer for the current height.  A
-        // conflicting offer is retained in bt.offers as evidence but never
-        // becomes the active execution candidate.
+        // conflicting offer is rejected; it never becomes the active candidate.
         bool activate_offer_for_execution(const REF_getter<MsgData::PushOfferREQ>& offer);
         REF_getter<MsgData::AbortTarget> make_abort_target();
         bool verify_abort_evidence(const REF_getter<MsgData::AbortEvidence>& ev,
@@ -301,6 +267,14 @@ namespace Node
         void hb_lock_clear(const char* why);
         REF_getter<MsgData::HeartBeatREQ> hb_lock_snapshot();
         void hb_lock_schedule(uint64_t token);
+        // BlockCERT map helpers.
+        bool merge_blockcert_cert(int64_t height,
+                                  const REF_getter<MsgData::ValidateBlockCERT>& cert);
+        void try_commit_block_cert(const REF_getter<MsgData::ValidateBlockCERT>& cert);
+        void try_stage_block_cert(const REF_getter<MsgData::ValidateBlockCERT>& cert);
+        void try_stage_offer_candidate();
+        void ensure_cached_cert_progress();
+        void refresh_leader_tx_state(const REF_getter<MsgData::HeartBeatREQ>& hb);
         void ALARM_VALIDATE_BLOCK_END();
         void rebroadcast_round_stage();
         void apply_certified_block(const REF_getter<MsgData::BlockInfo>& bi);
@@ -337,23 +311,12 @@ namespace Node
         // void sync_watchdog_arm();
         // void sync_watchdog_stop();
 
-        std::map<THASH_id,block_leader> l_blocks;
-        // Hashes of content-addressed bodies referenced by the active journal.
-        // cleanup_stale promotes them into the current cache bucket before
-        // dropping old buckets, so a stalled round never expires by wall time.
-        std::set<std::string> round_pin;
-        bool loading_round_journal=false;
-        TIME_mks last_round_journal_write;
-        // Состояние, привязанное к конкретному hb (ключ — hb_hash).
-        // Сюда постепенно переносим всё из l_blocks.
+        // Per-HB tx collection state (the leader's current HB).
         struct hb_state_t {
-            bool replied_blockstart=false;   // ответили RSP на этот BlockStartREQ
-            bool replied_offer=false;        // ответили PushOfferRSP на оффер этого hb
-            bool executed=false;             // уже исполнили оффер этого hb
-            bool head_cert_sent= false;     // послали прев блок серт перед хб
-            std::set<NODE_id> tx_responded; // nodes that answered GetTxREQ (even empty)
+            std::set<NODE_id> tx_responded; // validators that answered GetTxRSP
         };
         std::map<THASH_id, hb_state_t> hb_blocks;
+        THASH_id leader_hb_hash;
         // Активный HB, на который нода дала обязательство (подписала RSP/голос).
         // Новый HB не подписывается, пока hb_lock жив. Все обращения — под hb_lock_mx.
         std::mutex hb_lock_mx;
@@ -393,7 +356,42 @@ namespace Node
         bool dl_test_done = false;   // тест-хук MTJS_TEST_DL_FETCH — один раз
 
         void data_cache_add(const THASH_id &h, const REF_getter<MsgData::Base>& p);
+        template<typename T>
+        void data_cache_add(const THASH_id &h, const REF_getter<T>& p)
+        {
+            data_cache_add(h, REF_getter<MsgData::Base>(p.get()));
+        }
         REF_getter<MsgData::Base> data_cache_get(const THASH_id& h);
+
+        // Per-height consensus objects live in the infinite cache under
+        // "<height>/<kind>": 1234/hb, 1234/offer, 1234/blockcert.  They are
+        // not content-addressed (the key is the height, not the object hash).
+        std::string slot_key(int64_t height, const char* kind) const;
+        void slot_put(int64_t height, const char* kind, const REF_getter<MsgData::Base>& p);
+        template<typename T>
+        void slot_put(int64_t height, const char* kind, const REF_getter<T>& p)
+        {
+            slot_put(height, kind, REF_getter<MsgData::Base>(p.get()));
+        }
+        REF_getter<MsgData::Base> slot_get(int64_t height, const char* kind);
+        void slot_erase(int64_t height, const char* kind);
+        void slot_erase_height(int64_t height);
+        void cleanup_slot_cache(int64_t old_epoch, int64_t new_epoch);
+        void cleanup_startup_slots();
+        template<typename T>
+        REF_getter<T> slot_get_as(int64_t height, const char* kind, int mtype)
+        {
+            auto d=slot_get(height,kind);
+            if(!d.valid())
+                return REF_getter<T>();
+            if(d->type!=mtype)
+                throw CommonError("slot_get_as: type mismatch want=%d got=%d key=%s",
+                                  mtype,d->type,slot_key(height,kind).c_str());
+            return REF_getter<T>(static_cast<T*>(d.get()));
+        }
+        REF_getter<MsgData::HeartBeatREQ> slot_hb(int64_t height);
+        REF_getter<MsgData::PushOfferREQ> slot_offer(int64_t height);
+        REF_getter<MsgData::BlockCERT> slot_blockcert(int64_t height);
 
         /// Типизированное доставание из кеша: проверяем msgid->type и делаем
         /// static_cast вместо dynamic_cast (дешевле, и без RTTI-поиска).
@@ -482,7 +480,7 @@ namespace Node
         int64_t seqId2=0;
         void clear()
         {
-            l_blocks.clear();
+            round_local.clear();
             block_meta.clear();
             // transaction_pool.clear();
             prev_block=NULL;

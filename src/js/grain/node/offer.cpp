@@ -12,11 +12,12 @@ bool Node::Service::TxCollectionREQ(const MsgData::TxCollection *r, const NODE_i
     auto h=r->getHash();
     data_cache_add(h,r);
     auto mf=getMetaFull();
-    auto &bt=l_blocks[prev_root_hash_Z()];
-    if(bt.pushOfferREQ.valid() && bt.pushOfferREQ->txs_hash==h
+    const int64_t ep=epoch_current();
+    auto offer=slot_offer(ep);
+    if(offer.valid() && offer->txs_hash==h
        && mf->isMemberCommitte(this_node_name))
     {
-        process_offer(bt.pushOfferREQ, bt.pushOfferREQ->hb);
+        process_offer(offer, offer->hb);
     }
     process_pending_offers();
     return true;
@@ -26,7 +27,6 @@ bool Node::Service::PushOfferREQ(const MsgData::PushOfferREQ *r, const NODE_id &
 {
     MUTEX_INSPECTOR;
     auto h=r->getHash();
-    data_cache_add(h,r);
     if(!verify_leader_signed_offer(r))
     {
         logNode("PushOfferREQ: bad leader signature hb=%s",
@@ -38,7 +38,6 @@ bool Node::Service::PushOfferREQ(const MsgData::PushOfferREQ *r, const NODE_id &
         logNode("PushOfferREQ: no hb in signed offer");
         return true;
     }
-    data_cache_add(r->hb->getHash(), r->hb.get());
     if(r->hb->prev_root_hash_1 != prev_root_hash_Z()
        || r->hb->new_epoch != epoch_current())
     {
@@ -57,13 +56,10 @@ bool Node::Service::PushOfferREQ(const MsgData::PushOfferREQ *r, const NODE_id &
     }
 
     auto mf=getMetaFull();
-    auto &bt=l_blocks[prev_root_hash_Z()];
-    // One height has one execution offer.  Keep every valid offer in bt.offers
-    // as evidence, but only the first one may become the active candidate.
-    const bool new_offer=bt.offers.insert({h, REF_getter<MsgData::PushOfferREQ>(r)}).second;
+    // One height has one execution offer.  A second, different signed offer is
+    // rejected, not stored as an alternative execution candidate.  The first
+    // offer also freezes the HB for this height.
     const bool active=activate_offer_for_execution(r);
-    if(new_offer)
-        persist_round_journal(true);
 
     // No offer certificate and no PushOfferRSP in v2: the signed offer itself
     // triggers execution on committee members.  Followers that lack the tx
@@ -99,22 +95,33 @@ bool Node::Service::activate_offer_for_execution(const REF_getter<MsgData::PushO
     MUTEX_INSPECTOR;
     if(!offer.valid() || !offer->hb.valid())
         return false;
-    auto &bt=l_blocks[prev_root_hash_Z()];
-    if(bt.pushOfferREQ.valid())
+    const int64_t ep=offer->hb->new_epoch;
+    auto existing=slot_offer(ep);
+    if(existing.valid())
     {
-        if(bt.pushOfferREQ->getHash()==offer->getHash())
+        if(existing->getHash()!=offer->getHash())
         {
-            if(!bt.hb_0.valid())
-                bt.hb_0=offer->hb;
-            return true;
+            logNode("PushOffer conflict: active=%s incoming=%s -> reject",
+                    existing->getHash().str().c_str(),
+                    offer->getHash().str().c_str());
+            return false;
         }
-        logNode("PushOffer conflict: active=%s incoming=%s -> evidence only",
-                bt.pushOfferREQ->getHash().str().c_str(),
-                offer->getHash().str().c_str());
+        auto hb=slot_hb(ep);
+        if(!hb.valid())
+            slot_put(ep,"hb",offer->hb);
+        return true;
+    }
+    auto hb=slot_hb(ep);
+    if(hb.valid() && hb->getHash()!=offer->hb->getHash())
+    {
+        logNode("PushOffer: hb mismatch for height %lld: cached=%s offer=%s -> reject",
+                (long long)ep, hb->getHash().str().c_str(),
+                offer->hb->getHash().str().c_str());
         return false;
     }
-    bt.pushOfferREQ=offer;
-    bt.hb_0=offer->hb;
+    if(!hb.valid())
+        slot_put(ep,"hb",offer->hb);
+    slot_put(ep,"offer",offer);
     return true;
 }
 
@@ -138,6 +145,15 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
         logNode("process_offer: stale/future hb epoch=%lld base=%s -> skip",
                 (long long)hb->new_epoch, hb->prev_root_hash_1.str().c_str());
         return;
+    }
+    {
+        auto active=slot_offer(hb->new_epoch);
+        if(active.valid() && active->getHash()!=offer->getHash())
+        {
+            logNode("process_offer: offer %s is not active (%s) -> skip",
+                    offer->getHash().str().c_str(), active->getHash().str().c_str());
+            return;
+        }
     }
     // logNode("process_offer");
     // Тела берём из коллекции по ссылке. Нет коллекции -> исполнять нечего.
@@ -181,8 +197,9 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
     b.meta=getMetaFull();
     b.pushOfferREQ=offer;
 
-    auto &btc=l_blocks[prev_root_hash_Z()];
-    if(btc.processed || btc.diff_applied)
+    const int64_t ep=offer->hb->new_epoch;
+    auto &rl=local_round(ep);
+    if(rl.processed || rl.diff_applied)
     {
         logNode("process_offer: already executed/applied this round -> skip");
         return;
@@ -249,7 +266,7 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
         // calc_fee_rewards_nodes; BlockInfo.offer_cert_hash stays empty.
         db_to_save_Z.clear();
         local_deletes.clear();
-        btc.processed=true;
+        rl.processed=true;
         // keyId голоса — по базовому состоянию до исполнения блока.
         auto base_key_id = my_bls_key_id();
         auto new_root_hash = execute_block(b, b.hb,col.get());
@@ -379,20 +396,16 @@ void Node::Service::process_pending_offers()
             ++it;
             continue;
         }
-        auto &bt=l_blocks[prev_root_hash_Z()];
-        const bool new_offer=bt.offers.insert({offer->getHash(), REF_getter<MsgData::PushOfferREQ>(offer)}).second;
         const bool active=activate_offer_for_execution(offer);
-        if(new_offer)
-            persist_round_journal(true);
         if(!active)
         {
-            // Conflicting offer: retained as evidence, never executed.
+            // A conflicting offer is rejected; it never becomes active.
             it=pending_offers.erase(it);
             continue;
         }
         if(mf->isMemberCommitte(this_node_name))
             process_offer(offer,hb);
-        if(bt.processed || !mf->isMemberCommitte(this_node_name))
+        if(local_round(hb->new_epoch).processed || !mf->isMemberCommitte(this_node_name))
             it=pending_offers.erase(it);
         else
             ++it;

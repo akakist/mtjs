@@ -7,6 +7,7 @@
 #include "md/md_GetTxRSP.h"
 #include "md/md_ValidateBlockRSP.h"
 #include "md/md_ValidateBlockCERT.h"
+#include "md/md_BlockCERT.h"
 
 #include "md/md_TX.h"
 #include "md/md_GetUserNonceREQ.h"
@@ -53,6 +54,7 @@ MsgFactory::MsgFactory()
     registerMsg(msgid::GetTxRSP, MsgData::GetTxRSP::construct);
     registerMsg(msgid::ValidateBlockRSP, MsgData::ValidateBlockRSP::construct);
     registerMsg(msgid::ValidateBlockCERT, MsgData::ValidateBlockCERT::construct);
+    registerMsg(msgid::BlockCERT, MsgData::BlockCERT::construct);
     registerMsg(msgid::TX, MsgData::TX::construct);
     registerMsg(msgid::GetUserNonceREQ, MsgData::GetUserNonceREQ::construct);
     registerMsg(msgid::GetUserNonceRSP, MsgData::GetUserNonceRSP::construct);
