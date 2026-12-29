@@ -17,6 +17,7 @@ NODES=10
 cd "$ROOT" || exit 1
 
 PIDS=()
+TX_PID=""
 cleanup() {
     trap - EXIT INT TERM HUP
     local i p
@@ -26,6 +27,9 @@ cleanup() {
             kill "$p" 2>/dev/null || true
         fi
     done
+    if [ -n "$TX_PID" ]; then
+        kill "$TX_PID" 2>/dev/null || true
+    fi
 }
 trap cleanup EXIT INT TERM HUP
 
@@ -263,6 +267,32 @@ done
 
 echo "recovery: stalled at height $STALL_H; killed ${KILLED[*]} (aborts=$ABORTS_BEFORE, requests=$REQUESTS_BEFORE)"
 
+# While six nodes are alive there is no quorum.  Submit a contract-deploy tx
+# from a live node; it carries attachment_data (the contract source), so the
+# node returned below must fetch both the tx collection and the attachment
+# before it can vote for the block.
+TX_LOG="$ROOT/recovery-tx.log"
+rm -f "$TX_LOG"
+MTJS_KEYS_PATH=keys_test.json MTJS_RECOVERY_TX_NODE="n$ANCHOR" \
+    "$MTJS_BIN" recovery_tx.js > "$TX_LOG" 2>&1 &
+TX_PID=$!
+for _ in $(seq 1 300); do
+    if grep -q '^TX_SUBMITTED ' "$TX_LOG" 2>/dev/null; then
+        break
+    fi
+    if ! kill -0 "$TX_PID" 2>/dev/null; then
+        cat "$TX_LOG" 2>/dev/null || true
+        fail "recovery tx helper exited before submitting"
+    fi
+    sleep 0.1
+done
+grep -q '^TX_SUBMITTED ' "$TX_LOG" 2>/dev/null \
+    || fail "recovery tx was not submitted while quorum was absent"
+sleep 1
+[ "$(chain_height)" = "$STALL_H" ] \
+    || fail "chain advanced while the essential node was still down"
+echo "recovery: tx submitted while stalled, waiting for the essential node"
+
 for i in "${KILLED[@]}"; do
     echo "recovery: returning n$i"
     start_node "$i"
@@ -271,6 +301,13 @@ for i in "${KILLED[@]}"; do
     wait_node_catchup "$i" 180 \
         || fail "n$i did not catch up after restart (height=$(node_height "$i"), chain=$(chain_height))"
     echo "recovery: n$i caught up (height=$(node_height "$i"))"
+    if [ -n "$TX_PID" ]; then
+        wait "$TX_PID" || fail "recovery tx was not finalized after returning n$i"
+        TX_PID=""
+        grep -q '^TX_RESULT ok' "$TX_LOG" 2>/dev/null \
+            || fail "recovery tx helper did not report success"
+        echo "recovery: essential node finalized pending tx/attachment"
+    fi
 done
 
 wait_all_caught_up 60 || fail "not all nodes caught up at the end"

@@ -181,8 +181,6 @@ namespace Node
         bool syncGetGranulesRSP(const bcEvent::syncGetGranulesRSP* m);
         bool syncGetGranulesREQ(const bcEvent::syncGetGranulesREQ*e);
 
-        // void mark_activity(const std::set<NODE_id>& alive_set, Rollback* roll, TIME_mks block_timestamp);
-
         void broadcast_MsgEvent_via_broadcaster(const REF_getter<MsgData::Base>& p,  const TreeNode &tree);
         void send_NodeMsg_direct(const REF_getter<MsgData::Base>& p, const std::string& ip);
         void pass_NodeMsgRSP(const MsgData::Base *e,const route_t& r);
@@ -197,7 +195,7 @@ namespace Node
             bool processed=false;
             bool diff_applied=false;
             THASH_id diff_applied_hash;
-            TIME_mks last_offer_broadcast;
+            // TIME_mks last_offer_broadcast;
             TIME_mks last_cert_broadcast;
             TIME_mks last_vote_broadcast;
             THASH_id last_cert_broadcast_hash;
@@ -208,6 +206,7 @@ namespace Node
         bool has_committe_quorum(BlockMetaFull* mf, MsgData::BlockCERT *bs);
 
         void TIMER_BLOCK_START();
+        void maybe_broadcast_head_cert(const REF_getter<BlockMetaFull>& mf);
         void ALARM_BLOCK_START_END();
         void ALARM_TX_DEBOUNCE();
         bool tx_quorum_reached(const THASH_id& hb_hash);
@@ -276,7 +275,6 @@ namespace Node
         void ensure_cached_cert_progress();
         void refresh_leader_tx_state(const REF_getter<MsgData::HeartBeatREQ>& hb);
         void ALARM_VALIDATE_BLOCK_END();
-        void rebroadcast_round_stage();
         void apply_certified_block(const REF_getter<MsgData::BlockInfo>& bi);
         bool round_quorum(BlockMetaFull* mf, THASH_id& winner_com, bool& quorum_com,
                           THASH_id& winner_all, bool& quorum_all);
@@ -292,6 +290,7 @@ namespace Node
         // The committed head certificate is repeated so a node returning
         // from an outage can start catch-up without a GetRoundREQ fanout.
         TIME_mks last_head_cert_broadcast;
+        THASH_id last_head_cert_broadcast_hash;
         // Local wall time of the last committed block.  Recovery probes must
         // not use block_timestamp: a long 200-tx block starts long before it
         // commits, and probing during normal execution creates a request storm.
@@ -421,7 +420,7 @@ namespace Node
                       const std::string& sources,
                       std::function<void(bool)> done);
 
-        std::string self_ip();
+        // std::string self_ip();
         void commitFinalBlock(const REF_getter<MsgData::ValidateBlockCERT>& ba2,
                                      const REF_getter<MsgData::attachment_data>& atts);
         void finalize_round(const REF_getter<MsgData::attachment_data>& att, const REF_getter<MsgData::ValidateBlockCERT>& ba);

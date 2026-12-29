@@ -34,7 +34,8 @@ namespace MsgData
         THASH_id prev_root;
         int64_t new_epoch = 0;
         THASH_id new_root;
-        THASH_id head_block_cert;
+        // Hash of the previous BlockInfo (not a certificate hash).
+        THASH_id head_block_hash;
 
         void pack(outBuffer& b) const final
         {
@@ -43,7 +44,7 @@ namespace MsgData
             b << prev_root;
             b << new_epoch;
             b << new_root;
-            b << head_block_cert;
+            b << head_block_hash;
         }
         void unpack(inBuffer& b) final
         {
@@ -52,7 +53,7 @@ namespace MsgData
             b >> prev_root;
             b >> new_epoch;
             b >> new_root;
-            b >> head_block_cert;
+            b >> head_block_hash;
         }
     };
 

@@ -34,7 +34,7 @@ bool Node::Service::GetTxRSP(const MsgData::GetTxRSP *r, const NODE_id &src_node
 {
     XTRY;
     MUTEX_INSPECTOR;
-    logNode("GetTxRSP:");
+    // logNode("GetTxRSP:");
     for (auto &z : r->trs)
     {
         THASH_id h = z->getHash();
@@ -165,7 +165,7 @@ void Node::Service::ALARM_BLOCK_START_END()
                         (size_t)std::count_if(groupA.begin(),groupA.end(),[&](const NodeElement& n){return mf->committe_members.count(n.name)>0;}),
                         (size_t)std::count_if(groupB.begin(),groupB.end(),[&](const NodeElement& n){return mf->committe_members.count(n.name)>0;}),
                         txA->txs.size());
-                local_round(ep).last_offer_broadcast=iUtils->getNow();
+                // local_round(ep).last_offer_broadcast=iUtils->getNow();
                 if(mf->isMemberCommitte(this_node_name))
                     process_offer(offerA,hb);
                 return;
@@ -224,7 +224,7 @@ void Node::Service::ALARM_BLOCK_START_END()
     }
     slot_put(ep,"offer",offer);
     broadcast_MsgEvent_via_broadcaster(offer.get(),mf->tree_all_nodes);
-    local_round(ep).last_offer_broadcast=iUtils->getNow();
+    // local_round(ep).last_offer_broadcast=iUtils->getNow();
 
     // The leader executes its own offer immediately.  Followers execute on
     // PushOfferREQ/TxCollection; local round state prevents a second execution.
@@ -279,100 +279,6 @@ bool Node::Service::round_quorum(BlockMetaFull* mf,
         ? (max_all*100/mf->full_stake_all > QUORUM) : false;
     return true;
 }
-
-void Node::Service::rebroadcast_round_stage()
-{
-    MUTEX_INSPECTOR;
-    if(sync_in_progress)
-        return;
-    auto mf=getMetaFull();
-    const int64_t ep=epoch_current();
-    auto &rl=local_round(ep);
-    const auto now=iUtils->getNow();
-    // The broadcast tree still contains nodes that just went offline.  Its
-    // ACK timeout only retries the same dead branch, so while a round is
-    // stalled retransmit the small stage objects directly.  Normal operation
-    // keeps using the tree; deterministic tree fallback work is separate.
-    const bool stalled = last_block_commit_time.v
-        && (now-last_block_commit_time).v >= ROUND_DURATION;
-    auto send_stage = [&](const REF_getter<MsgData::Base>& obj) {
-        if(stalled)
-        {
-            for(auto &n: mf->vne)
-                if(n.name!=this_node_name && !n.ip.empty())
-                    send_NodeMsg_direct(obj, n.ip);
-        }
-        else
-            broadcast_MsgEvent_via_broadcaster(obj, mf->tree_all_nodes);
-    };
-
-    // Repeat the committed head certificate so a returning validator can
-    // start catch-up from any live peer even if the current leader already
-    // sent its one-shot head certificate.
-    if(prev_block.valid()
-       && (!last_head_cert_broadcast.v
-           || (now-last_head_cert_broadcast).v >= 2000000))
-    {
-        send_stage(prev_block.get());
-        last_head_cert_broadcast=now;
-        if(getenv("MTJS_TRACE_EVENTS"))
-            logNode("round stage: rebroadcast committed head epoch=%lld",
-                    (long long)prev_block->blockInfo->heart_beat->new_epoch);
-    }
-
-    // Own vote is persisted in the height slot, so it survives a restart and
-    // can be repeated without a vote journal.
-    {
-        auto my_vote=slot_get_as<MsgData::ValidateBlockRSP>(ep,"my_block_signature",msgid::ValidateBlockRSP);
-        if(my_vote.valid()
-           && (!rl.last_vote_broadcast.v || (now-rl.last_vote_broadcast).v >= 1000000))
-        {
-            send_stage(my_vote.get());
-            rl.last_vote_broadcast=now;
-            if(getenv("MTJS_TRACE_EVENTS"))
-                logNode("round stage: rebroadcast own vote epoch=%lld block=%s",
-                        (long long)ep, my_vote->blockInfo.valid()
-                            ? my_vote->blockInfo->getHash().str().c_str() : "(none)");
-        }
-    }
-
-    // Normal operation: only the leader repeats the active offer/BlockCERT
-    // map.  Nonleaders still repeat their own vote and the committed head
-    // cert; when the round is demonstrably stalled they also publish their
-    // local map/offer so a withholding leader cannot block recovery.
-    const bool is_leader=(mf->leader().name==this_node_name);
-    if(!is_leader && !stalled)
-        return;
-    auto bc=slot_blockcert(ep);
-    THASH_id winner_com, winner_all;
-    bool quorum_com=false, quorum_all=false;
-    round_quorum(mf.get(), winner_com, quorum_com, winner_all, quorum_all);
-    if(bc.valid() && (quorum_com || quorum_all))
-    {
-        const THASH_id &winner=quorum_all ? winner_all : winner_com;
-        if(!rl.last_cert_broadcast.v
-           || rl.last_cert_broadcast_hash != winner
-           || (now-rl.last_cert_broadcast).v >= 1000000)
-        {
-            // The map is the stage proof: it carries every candidate and every
-            // signer the node knows.  A full certificate inside it is final.
-            send_stage(bc.get());
-            rl.last_cert_broadcast=now;
-            rl.last_cert_broadcast_hash=winner;
-            if(getenv("MTJS_TRACE_EVENTS"))
-                logNode("round stage: broadcast BlockCERT map winner=%s committee=%d full=%d",
-                        winner.str().c_str(), (int)quorum_com, (int)quorum_all);
-        }
-        return;
-    }
-    auto offer=slot_offer(ep);
-    if(offer.valid()
-       && (!rl.last_offer_broadcast.v || (now-rl.last_offer_broadcast).v >= 1000000))
-    {
-        send_stage(offer.get());
-        rl.last_offer_broadcast=now;
-    }
-}
 bool Node::Service::has_committe_quorum(BlockMetaFull* mf, MsgData::BlockCERT *bs)
 {
     THASH_id winner_com;
@@ -410,65 +316,22 @@ bool Node::Service::HeartBeatREQ(const MsgData::HeartBeatREQ* r, const NODE_id &
     auto mf=getMetaFull();
     const int64_t ep=epoch_current();
 
-    // Future HB: this node is behind.  Do not check against its stale local
-    // leader/offer first.  The head certificate is either for the current
-    // active height (commit it if it is full) or for a still future height
-    // (start head-cert sync).
-    auto consider_head = [this, src_node](const REF_getter<MsgData::ValidateBlockCERT>& hc) {
-        if(!hc.valid() || !hc->blockInfo.valid() || !hc->blockInfo->heart_beat.valid())
-            return;
-        const int64_t e=epoch_current();
-        if(hc->blockInfo->heart_beat->new_epoch == e
-           && hc->blockInfo->prev_root == prev_root_hash_Z())
-        {
-            data_cache_add(hc->getHash(),hc);
-            merge_blockcert_cert(e,hc);
-            ensure_cached_cert_progress();
-            return;
-        }
-        if(hc->blockInfo->heart_beat->new_epoch > e)
-        {
-            head_certs[src_node]=hc;
-            sendEvent(ServiceEnum::Timer,
-                      new timerEvent::ResetAlarm(timers::ALARM_SYNC_REQUIRED,NULL,NULL,0.2,this));
-        }
-    };
-    if(r->new_epoch > ep)
-    {
-        if(r->head_block_cert.container.empty())
-            return true;
-        auto cached=data_cache_get(r->head_block_cert);
-        auto *hc=dynamic_cast<MsgData::ValidateBlockCERT*>(cached.get());
-        if(hc)
-        {
-            consider_head(REF_getter<MsgData::ValidateBlockCERT>(hc));
-            return true;
-        }
-        auto ip=mf->getIP(src_node);
-        if(!ip || ip->empty())
-            return true;
-        for(auto &z: dl_tasks)
-            if(z.second.need == r->head_block_cert)
-                return true;
-        const THASH_id head_hash=r->head_block_cert;
-        async_dl(head_hash, *ip, [this,head_hash,consider_head](bool ok)->void {
-            if(!ok)
-                return;
-            auto p=data_cache_get(head_hash);
-            auto *c=dynamic_cast<MsgData::ValidateBlockCERT*>(p.get());
-            if(c)
-                consider_head(REF_getter<MsgData::ValidateBlockCERT>(c));
-        });
+    if(mf->leader().name!=src_node)
         return true;
-    }
+
     if(r->new_epoch < ep)
         return true; // stale
+
+    // A future HB is not proof of a finalized block; it must not start
+    // catch-up.  Catch-up is driven by validated BlockCERT broadcasts.
+    if(r->new_epoch > ep)
+        return true;
 
     // Same height must use the same base.  At genesis both are empty/zero.
     if(r->prev_root_hash_1 != prev_root_hash_Z()
        || r->new_epoch != ep)
         return true;
-    if(!can_validate(REF_getter<MsgData::HeartBeatREQ>(const_cast<MsgData::HeartBeatREQ*>(r))))
+    if(!can_validate(r))
         return true;
 
     // An offer freezes the HB for the height; ignore any later HB.  This is
@@ -476,8 +339,6 @@ bool Node::Service::HeartBeatREQ(const MsgData::HeartBeatREQ* r, const NODE_id &
     if(slot_offer(ep).valid())
         return true;
 
-    if(mf->leader().name!=src_node)
-        return true;
 
     auto hb=slot_hb(ep);
     bool need_reply_tx=false;
@@ -486,7 +347,7 @@ bool Node::Service::HeartBeatREQ(const MsgData::HeartBeatREQ* r, const NODE_id &
         if(hb->new_epoch != r->new_epoch
            || hb->prev_root_hash_1 != r->prev_root_hash_1
            || hb->block_timestamp != r->block_timestamp
-           || hb->head_block_cert != r->head_block_cert)
+           || hb->head_block_hash != r->head_block_hash)
             return true;
         if(r->round < hb->round)
             return true;
@@ -506,10 +367,10 @@ bool Node::Service::HeartBeatREQ(const MsgData::HeartBeatREQ* r, const NODE_id &
         tt->hb_hash=r->getHash();
         for(auto& z: transaction_pool)
             tt->trs.push_back(z.second);
-        if(auto ip=mf->getIP(src_node))
-            send_NodeMsg_direct(tt.get(), *ip);
-        else
-            pass_NodeMsgRSP(tt.get(), route);
+        // if(auto ip=mf->getIP(src_node))
+        //     send_NodeMsg_direct(tt.get(), *ip);
+        // else
+            pass_NodeMsgRSP(tt.get(), poppedFrontRoute(route));
     }
     return true;
 }
@@ -532,6 +393,26 @@ void Node::Service::refresh_leader_tx_state(const REF_getter<MsgData::HeartBeatR
                   new timerEvent::ResetAlarm(timers::ALARM_TX_DEBOUNCE,NULL,NULL,0.5,this));
 }
 
+void Node::Service::maybe_broadcast_head_cert(const REF_getter<BlockMetaFull>& mf)
+{
+    MUTEX_INSPECTOR;
+    if(!prev_block.valid() || !prev_block->blockInfo.valid())
+        return;
+    const auto now=iUtils->getNow();
+    const THASH_id h=prev_block->blockInfo->getHash();
+    if(last_head_cert_broadcast.v
+       && last_head_cert_broadcast_hash == h
+       && (now-last_head_cert_broadcast).v < ROUND_DURATION)
+        return;
+    broadcast_MsgEvent_via_broadcaster(prev_block.get(), mf->tree_all_nodes);
+    last_head_cert_broadcast=now;
+    last_head_cert_broadcast_hash=h;
+    if(getenv("MTJS_TRACE_EVENTS"))
+        logNode("head cert broadcast epoch=%lld block=%s",
+                (long long)prev_block->blockInfo->heart_beat->new_epoch,
+                h.str().c_str());
+}
+
 void Node::Service::TIMER_BLOCK_START()
 {
     MUTEX_INSPECTOR;
@@ -542,48 +423,40 @@ void Node::Service::TIMER_BLOCK_START()
                 mf->round, mf->leader().name.container.c_str(), this_node_name.container.c_str(),
                 (int)(mf->leader().name==this_node_name), (long long)ep);
 
-    // All nodes repeat the committed head, their own vote, a BlockCERT map
-    // that has reached quorum, or the active offer.  This is what lets a node
-    // that missed the original broadcast recover without a journal fanout.
-    if(!sync_in_progress)
-    {
-        ensure_cached_cert_progress();
-        // ensure_cached_cert_progress() may have committed a full
-        // certificate; recompute the active height before using slots.
-        mf=getMetaFull();
-        ep=epoch_current();
-        // A node that restarted with the active offer in its height cache must
-        // be able to execute/vote without waiting for a fresh PushOffer.
-        auto cached_offer=slot_offer(ep);
-        if(cached_offer.valid() && mf->isMemberCommitte(this_node_name)
-           && !local_round(ep).processed
-           && !cached_offer->txs_hash.container.empty()
-           && data_cache_get(cached_offer->txs_hash).valid())
-            process_offer(cached_offer, cached_offer->hb);
-        rebroadcast_round_stage();
-    }
-
     if(mf->leader().name!=this_node_name)
         return;
-
+    // The leader's committed head certificate is broadcast before HB and
+    // repeated once per round so a lagging node can start catch-up without
+    // pulling a certificate from HB.
+    maybe_broadcast_head_cert(mf);
     auto blockcert=slot_blockcert(ep);
     if(blockcert.valid() && has_committe_quorum(mf.get(), blockcert.get()))
     {
         // A committee certificate already exists.  Never send HB over it.
-        // The map is repeated by rebroadcast_round_stage().
+        // The map is repeated by the leader's periodic BLOCKSTART path.
+        broadcast_MsgEvent_via_broadcaster(blockcert.get(),mf->tree_all_nodes);
+        return;
     }
-    else if(slot_offer(ep).valid())
+    auto cached_offer=slot_offer(ep);
+    if(cached_offer.valid())
     {
-        // Offer freezes the HB.  The leader only repeats the offer.
+        broadcast_MsgEvent_via_broadcaster(cached_offer.get(),mf->tree_all_nodes);
+        return;
     }
-    else
+
+
+    // else if(slot_offer(ep).valid())
+    // {
+    //     // Offer freezes the HB.  The leader only repeats the offer.
+    // }
+    // else
     {
         auto hb=slot_hb(ep);
         if(!hb.valid())
         {
             THASH_id bh;
             if(prev_block.valid())
-                bh=prev_block->getHash();
+                bh=prev_block->blockInfo->getHash();
             hb=new MsgData::HeartBeatREQ(prev_root_hash_Z(), ep, iUtils->getNow(),
                                          mf->round, bh);
             slot_put(ep,"hb",hb);

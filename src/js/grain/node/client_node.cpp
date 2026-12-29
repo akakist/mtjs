@@ -100,22 +100,5 @@ void Node::Service::pass_NodeMsgRSP(const MsgData::Base *e, const route_t &r)
     passEvent(new bcEvent::NodeMsgRSP(this_node_name, signature, buffer, r));
 }
 
-#ifdef KALL
-void Node::Service::mark_activity(const std::set<NODE_id>& alive_set, Rollback* roll, TIME_mks block_timestamp)
-{
-    // живость: для нод из подписанного alive-сета (пинг) обновляем
-    // и activity (физическое удаление/GC), и last_update (кэш, без чтения activity).
-    auto ls=cells::getAllNodes(root.get(), db_state.get(), roll, block_timestamp);
-    for(auto &z: ls)
-    {
-        if(!alive_set.count(z->getName()))
-            continue;
-        if (cells::getActivityNoCreateConst(root.get(), db_state.get(), z->getDbId()).valid()) {
-            auto act = cells::getActivityNoCreate(root.get(), db_state.get(), z->getDbId(), roll, block_timestamp);
-            act->update_time(TIME_mks{block_timestamp}, NULL);
-        }
-    }
-}
-#endif
 int get_global_refcount();
 

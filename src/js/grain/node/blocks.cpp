@@ -1037,6 +1037,16 @@ void Node::Service::commit_block_cert_if_current(const REF_getter<MsgData::Valid
     if(cert->blockInfo->heart_beat->new_epoch != epoch_current()
        || cert->blockInfo->prev_root != prev_root_hash_Z())
         return;
+    {
+        std::vector<std::string> nnn;
+        for(auto& z: cert->node_validators)
+        {
+            nnn.push_back(z.first.container);
+        }
+        logNode("commit_block_cert_if_current: %s",iUtils->join(",",nnn).c_str());
+
+    }
+
     auto mf=getMetaFull();
     const int64_t ep=epoch_current();
     auto &rl=local_round(ep);
@@ -1092,24 +1102,18 @@ bool Node::Service::ValidateBlockCERT(const MsgData::ValidateBlockCERT* r, const
         return true;
     }
 
-    /// тема догона
-    if(!prev_block.valid())
+    // Height classification:
+    //   cert_epoch > local active height -> future, start catch-up;
+    //   cert_epoch == local active height with a different base -> fork
+    //       (not a catch-up target for this node);
+    //   cert_epoch <= committed head -> old, only cache it.
+    // Catch-up is driven by the validated certificate broadcast, not by HB.
+    const int64_t cert_epoch=r->blockInfo->heart_beat->new_epoch;
+    if(cert_epoch > epoch_current())
     {
-        head_certs[src_node]=r;      // копим head-серты по отправителю
-        /// и взводим таймер для старта догона.
+        head_certs[src_node]=r;
         sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_SYNC_REQUIRED,NULL,NULL,0.2,this));
         return true;
-
-    }
-    if(prev_block.valid() && r->blockInfo->heart_beat->new_epoch > prev_block->blockInfo->heart_beat->new_epoch)
-    {
-        head_certs[src_node]=r;      // копим head-серты по отправителю
-        /// и взводим таймер для старта догона.
-        sendEvent(ServiceEnum::Timer, new timerEvent::ResetAlarm(timers::ALARM_SYNC_REQUIRED,NULL,NULL,0.2,this));
-    }
-    if(prev_block.valid() && r->blockInfo->heart_beat->new_epoch < prev_block->blockInfo->heart_beat->new_epoch)
-    {
-        broadcast_MsgEvent_via_broadcaster(prev_block.get(),mf->tree_all_nodes);
     }
     return true;
 }

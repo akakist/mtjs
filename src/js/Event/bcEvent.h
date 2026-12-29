@@ -464,15 +464,14 @@ namespace bcEvent
     {
     public:
         static Base *construct(const route_t &r) { return new GetHashedDataREQ(r); }
-        GetHashedDataREQ(int64_t id, const THASH_id& h, const std::string& reply, const route_t& r)
-            : Base(bcEventEnum::GetHashedDataREQ, r), task_id(id), hash(h), reply_to(reply) {}
+        GetHashedDataREQ(int64_t id, const THASH_id& h, const route_t& r)
+            : Base(bcEventEnum::GetHashedDataREQ, r), task_id(id), hash(h) {}
         GetHashedDataREQ(const route_t &r)
             : Base(bcEventEnum::GetHashedDataREQ, r) {}
         int64_t task_id=0;
         THASH_id hash;
-        std::string reply_to;   // куда отправить RSP ("ip:port")
-        void unpack(inBuffer &o) { o>>task_id>>hash>>reply_to; }
-        void pack(outBuffer &o) const { o<<task_id<<hash<<reply_to; }
+        void unpack(inBuffer &o) { o>>task_id>>hash; }
+        void pack(outBuffer &o) const { o<<task_id<<hash; }
     };
     class GetHashedDataRSP : public Event::Base
     {

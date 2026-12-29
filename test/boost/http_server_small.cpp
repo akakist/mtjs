@@ -1,247 +1,142 @@
-//
-// Copyright (c) 2017 Christopher M. Kohlhoff (chris at kohlhoff dot com)
-//
-// Distributed under the Boost Software License, Version 1.0. (See accompanying
-// file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
-//
-// Official repository: https://github.com/boostorg/beast
-//
-
-//------------------------------------------------------------------------------
-//
-// Example: HTTP server, small
-//
-//------------------------------------------------------------------------------
-// https://www.boost.org/doc/libs/1_85_0/libs/beast/example/http/server/small/http_server_small.cpp
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/beast/version.hpp>
 #include <boost/asio.hpp>
-#include <chrono>
 #include <cstdlib>
-#include <ctime>
 #include <iostream>
 #include <memory>
 #include <string>
+#include <thread>
+#include <vector>
 
-namespace beast = boost::beast;         // from <boost/beast.hpp>
-namespace http = beast::http;           // from <boost/beast/http.hpp>
-namespace net = boost::asio;            // from <boost/asio.hpp>
-using tcp = boost::asio::ip::tcp;       // from <boost/asio/ip/tcp.hpp>
-
-namespace my_program_state
-{
-    std::size_t
-    request_count()
-    {
-        static std::size_t count = 0;
-        return ++count;
-    }
-
-    std::time_t
-    now()
-    {
-        return std::time(0);
-    }
-}
+namespace beast = boost::beast;
+namespace http = beast::http;
+namespace net = boost::asio;
+using tcp = boost::asio::ip::tcp;
 
 class http_connection : public std::enable_shared_from_this<http_connection>
 {
 public:
-    http_connection(tcp::socket socket)
+    explicit http_connection(tcp::socket socket)
         : socket_(std::move(socket))
     {
     }
 
-    // Initiate the asynchronous operations associated with the connection.
-    void
-    start()
+    void start()
     {
         read_request();
-        check_deadline();
     }
 
 private:
-    // The socket for the currently connected client.
     tcp::socket socket_;
-
-    // The buffer for performing reads.
     beast::flat_buffer buffer_{8192};
+    http::request<http::string_body> request_;
+    http::response<http::string_body> response_;
 
-    // The request message.
-    http::request<http::dynamic_body> request_;
-
-    // The response message.
-    http::response<http::dynamic_body> response_;
-
-    // The timer for putting a deadline on connection processing.
-    net::steady_timer deadline_{
-        socket_.get_executor(), std::chrono::seconds(60)};
-
-    // Asynchronously receive a complete request message.
-    void
-    read_request()
+    void read_request()
     {
         auto self = shared_from_this();
+        request_ = {};
 
         http::async_read(
             socket_,
             buffer_,
             request_,
-            [self](beast::error_code ec,
-                std::size_t bytes_transferred)
+            [self](beast::error_code ec, std::size_t)
             {
-                boost::ignore_unused(bytes_transferred);
                 if(!ec)
                     self->process_request();
             });
     }
 
-    // Determine what needs to be done with the request message.
-    void
-    process_request()
+    void process_request()
     {
+        response_ = {};
         response_.version(request_.version());
-        response_.keep_alive(true);
+        response_.keep_alive(request_.keep_alive());
 
-        switch(request_.method())
+        if(request_.method() == http::verb::get)
         {
-        case http::verb::get:
             response_.result(http::status::ok);
             response_.set(http::field::server, "Beast");
-            create_response();
-            break;
-
-        default:
-            // We return responses indicating an error if
-            // we do not recognize the request method.
-            response_.result(http::status::bad_request);
             response_.set(http::field::content_type, "text/plain");
-            beast::ostream(response_.body())
-                << "Invalid request-method '"
-                << std::string(request_.method_string())
-                << "'";
-            break;
-        }
-
-        write_response();
-    }
-
-    // Construct a response message based on the program state.
-    void
-    create_response()
-    {
-        if(request_.target() == "/count")
-        {
-            response_.set(http::field::content_type, "text/html");
-            beast::ostream(response_.body())
-                << "<html>\n"
-                <<  "<head><title>Request count</title></head>\n"
-                <<  "<body>\n"
-                <<  "<h1>Request count</h1>\n"
-                <<  "<p>There have been "
-                <<  my_program_state::request_count()
-                <<  " requests so far.</p>\n"
-                <<  "</body>\n"
-                <<  "</html>\n";
-        }
-        else if(request_.target() == "/time")
-        {
-            response_.set(http::field::content_type, "text/html");
-            beast::ostream(response_.body())
-                <<  "<html>\n"
-                <<  "<head><title>Current time</title></head>\n"
-                <<  "<body>\n"
-                <<  "<h1>Current time</h1>\n"
-                <<  "<p>The current time is "
-                <<  my_program_state::now()
-                <<  " seconds since the epoch.</p>\n"
-                <<  "</body>\n"
-                <<  "</html>\n";
+            response_.body() = "Hello, World!";
         }
         else
         {
-            response_.result(http::status::not_found);
+            response_.result(http::status::bad_request);
             response_.set(http::field::content_type, "text/plain");
-            beast::ostream(response_.body()) << "File not found\r\n";
+            response_.body() = "Invalid request-method";
         }
+
+        response_.prepare_payload();
+        write_response();
     }
 
-    // Asynchronously transmit the response message.
-    void
-    write_response()
+    void write_response()
     {
         auto self = shared_from_this();
-
-        response_.content_length(response_.body().size());
+        bool keep_alive = response_.keep_alive();
 
         http::async_write(
             socket_,
             response_,
-            [self](beast::error_code ec, std::size_t)
+            [self, keep_alive](beast::error_code ec, std::size_t)
             {
-                self->socket_.shutdown(tcp::socket::shutdown_send, ec);
-                self->deadline_.cancel();
-            });
-    }
+                if(ec)
+                    return;
 
-    // Check whether we have spent enough time on this connection.
-    void
-    check_deadline()
-    {
-        auto self = shared_from_this();
-
-        deadline_.async_wait(
-            [self](beast::error_code ec)
-            {
-                if(!ec)
+                if(keep_alive)
                 {
-                    // Close socket to cancel any outstanding operation.
-                    self->socket_.close(ec);
+                    self->read_request();
+                }
+                else
+                {
+                    self->socket_.shutdown(tcp::socket::shutdown_send, ec);
                 }
             });
     }
 };
 
-// "Loop" forever accepting new connections.
-void
-http_server(tcp::acceptor& acceptor, tcp::socket& socket)
+void do_accept(tcp::acceptor& acceptor)
 {
-  acceptor.async_accept(socket,
-      [&](beast::error_code ec)
-      {
-          if(!ec)
-              std::make_shared<http_connection>(std::move(socket))->start();
-          http_server(acceptor, socket);
-      });
+    acceptor.async_accept(
+        net::make_strand(acceptor.get_executor()),
+        [&acceptor](beast::error_code ec, tcp::socket socket)
+        {
+            if(!ec)
+                std::make_shared<http_connection>(std::move(socket))->start();
+            do_accept(acceptor);
+        });
 }
 
-int
-main(int argc, char* argv[])
+int main(int argc, char* argv[])
 {
     try
     {
-        // Check command line arguments.
-        if(argc != 3)
+        if(argc < 3)
         {
-            std::cerr << "Usage: " << argv[0] << " <address> <port>\n";
-            std::cerr << "  For IPv4, try:\n";
-            std::cerr << "    receiver 0.0.0.0 80\n";
-            std::cerr << "  For IPv6, try:\n";
-            std::cerr << "    receiver 0::0 80\n";
+            std::cerr << "Usage: " << argv[0] << " <address> <port> [threads]\n";
             return EXIT_FAILURE;
         }
 
         auto const address = net::ip::make_address(argv[1]);
         unsigned short port = static_cast<unsigned short>(std::atoi(argv[2]));
+        int threads = (argc >= 4) ? std::max(1, std::atoi(argv[3]))
+                                  : std::max(1u, std::thread::hardware_concurrency());
 
-        net::io_context ioc{1};
-
+        net::io_context ioc{threads};
         tcp::acceptor acceptor{ioc, {address, port}};
-        tcp::socket socket{ioc};
-        http_server(acceptor, socket);
+        do_accept(acceptor);
+
+        std::vector<std::thread> workers;
+        workers.reserve(threads - 1);
+        for(int i = 0; i < threads - 1; ++i)
+            workers.emplace_back([&ioc] { ioc.run(); });
 
         ioc.run();
+        for(auto& t : workers)
+            t.join();
     }
     catch(std::exception const& e)
     {

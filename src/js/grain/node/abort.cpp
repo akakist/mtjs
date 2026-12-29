@@ -18,7 +18,7 @@ bool abort_target_is_current(const REF_getter<MsgData::AbortTarget>& target,
         return false;
     if(target->new_epoch != (prev.valid() ? prev->blockInfo->heart_beat->new_epoch + 1 : 0))
         return false;
-    if(prev.valid() && target->head_block_cert != prev->getHash())
+    if(prev.valid() && target->head_block_hash != prev->blockInfo->getHash())
         return false;
     return true;
 }
@@ -30,7 +30,7 @@ REF_getter<MsgData::AbortTarget> Node::Service::make_abort_target()
     auto t=new MsgData::AbortTarget();
     t->prev_root=prev_root_hash_Z();
     t->new_epoch=epoch_current();
-    t->head_block_cert=prev_block.valid() ? prev_block->getHash() : THASH_id();
+    t->head_block_hash=prev_block.valid() ? prev_block->blockInfo->getHash() : THASH_id();
 
     // Empty transition is a pure function of base state and epoch.  Use the
     // previous block timestamp so all nodes compute the same root.
@@ -41,7 +41,7 @@ REF_getter<MsgData::AbortTarget> Node::Service::make_abort_target()
     if(prev_block.valid())
         ts=prev_block->blockInfo->heart_beat->block_timestamp;
     REF_getter<MsgData::HeartBeatREQ> hb=new MsgData::HeartBeatREQ(
-            t->prev_root, t->new_epoch, ts, 0, t->head_block_cert);
+            t->prev_root, t->new_epoch, ts, 0, t->head_block_hash);
     b_params b;
     b.meta=getMetaFull();
     b.hb=hb;
@@ -175,7 +175,7 @@ bool Node::Service::verify_abort_block_cert(const REF_getter<MsgData::ValidateBl
         return false;
     if(bi->heart_beat->prev_root_hash_1 != target->prev_root)
         return false;
-    if(bi->heart_beat->head_block_cert != target->head_block_cert)
+    if(bi->heart_beat->head_block_hash != target->head_block_hash)
         return false;
     if(bi->offer_hash != target->getHash() || bi->offer_cert_hash != cert->getHash())
         return false;
@@ -193,7 +193,7 @@ REF_getter<MsgData::ValidateBlockCERT> Node::Service::make_abort_block_cert(
     if(prev_block.valid())
         ts=prev_block->blockInfo->heart_beat->block_timestamp;
     REF_getter<MsgData::HeartBeatREQ> hb=new MsgData::HeartBeatREQ(
-            target->prev_root,target->new_epoch,ts,0,target->head_block_cert);
+            target->prev_root,target->new_epoch,ts,0,target->head_block_hash);
     REF_getter<MsgData::BlockInfo> bi=new MsgData::BlockInfo(
             target->new_root, THASH_id(), target->getHash(), target->prev_root,
             hb, cert->getHash());
@@ -221,7 +221,7 @@ bool Node::Service::prepare_abort_state(const REF_getter<MsgData::AbortTarget>& 
     if(prev_block.valid())
         ts=prev_block->blockInfo->heart_beat->block_timestamp;
     REF_getter<MsgData::HeartBeatREQ> hb=new MsgData::HeartBeatREQ(
-            target->prev_root,target->new_epoch,ts,0,target->head_block_cert);
+            target->prev_root,target->new_epoch,ts,0,target->head_block_hash);
     b_params b;
     b.meta=getMetaFull();
     b.hb=hb;
@@ -313,7 +313,7 @@ void Node::Service::maybe_create_abort_offer()
     REF_getter<MsgData::AbortTarget> dummy=new MsgData::AbortTarget();
     dummy->prev_root=ev->prev_root;
     dummy->new_epoch=ev->new_epoch;
-    dummy->head_block_cert=prev_block.valid()?prev_block->getHash():THASH_id();
+    dummy->head_block_hash=prev_block.valid()?prev_block->blockInfo->getHash():THASH_id();
     if(!verify_abort_evidence(ev,dummy,mf.get()))
         return;
 

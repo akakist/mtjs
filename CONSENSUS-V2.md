@@ -2,8 +2,9 @@
 
 Status: v2 active path implemented: per-height infinite slots (`<height>/hb`,
 `<height>/offer`, `<height>/blockcert`, own signatures), one HB/one active
-offer per height, leader Ed25519 signed offer, `HeartBeatREQ` with head-cert
-catch-up, broadcast `ValidateBlockRSP`/`BlockCERT` maps, abort
+offer per height, leader Ed25519 signed offer, `HeartBeatREQ` with head-block
+hash and valid head-certificate broadcast catch-up, broadcast
+`ValidateBlockRSP`/`BlockCERT` maps, abort
 target/evidence/offer/vote/cert, and durable own-vote fences in the infinite
 cache CF. `l_blocks` and the local `RoundJournal` were removed. The old
 BlockStart/PushOffer cert handlers remain as dead transitional message types
@@ -58,13 +59,13 @@ height: a conflicting offer is retained as evidence but is not executed.
 ## 2. Objects
 
 ### HeartBeatREQ (slot descriptor)
-`prev_root_hash_1`, `new_epoch`, `block_timestamp`, `round`, `leader`,
-`head_block_cert`.
+`prev_root_hash_1`, `new_epoch`, `block_timestamp`, `round`,
+`head_block_hash`.
 
 It is carried inside the offer and inside `BlockInfo`. It is no longer a
-consensus vote: there is no `BlockStartREQ/RSP/CERT` over it. The `leader`
-field is currently kept as provenance; the offer signature is the authority.
-It can be moved/removed later once the handlers no longer depend on it.
+consensus vote: there is no `BlockStartREQ/RSP/CERT` over it. `head_block_hash`
+is the hash of the previous `BlockInfo`; certificates for that block are
+delivered separately and are not part of the block identity.
 
 ### PushOfferREQ
 ```text
@@ -114,7 +115,7 @@ Canonical empty target for a height:
 prev_root
 new_epoch
 new_root             result of the deterministic empty transition
-head_block_cert      previous certificate hash
+head_block_hash      previous BlockInfo hash
 ```
 
 It has **no leader, no round, no HB, no offer, no offer cert, no evidence**
@@ -230,8 +231,12 @@ is accepted. Different targets at one height are a fork.
 - A new leader must not create a second offer for a height that already has
   an active offer: `PushOfferREQ` rejects any different offer, and a receiver
   ignores `HeartBeatREQ` once the offer exists. The new leader continues the
-  existing offer via periodic rebroadcast; if it lacks the previous HB, it
-  skips the round rather than creating a split HB.
+  existing offer via periodic rebroadcast. If it has the current HB, it reuses
+  it and updates its round; if its cache is empty, the current code creates a
+  fresh HB with a new timestamp. Peers that already have an HB reject it, while
+  peers with an empty cache may accept it. There is no explicit local skip:
+  the leader cannot distinguish "no HB exists" from "HB exists at peers"; a
+  peer query or a safe timeout rule is an open issue.
 - A leader creates its offer only after tx quorum. Periodic `PushOffer` is
   used before committee quorum; periodic `BlockCERT` (stage and full) after
   it. While a round is stalled, small stage objects are retransmitted
@@ -260,6 +265,15 @@ is accepted. Different targets at one height are a fork.
 - Duplicate/cross-key vote records and the full durable evidence journal;
   the infinite CF currently stores the own block vote (BlockInfo) and own
   abort target, not every incoming vote.
+- Copying only state DB to another node with the same validator identity is a
+  risky path: durable vote fences and own signatures live in cache/infinite,
+  not in state; if the old node signed the current height, the copy can
+  double-sign and be slashed. The risk is narrow (old conflicting vote must
+  exist while the height was not finalized without that node) but nonzero.
+  If consensus is already stalled on that node and only an old snapshot is
+  available, restarting it under the same key is not a safe recovery; keep it
+  stopped until vote fences/cache are transferred or start with a new identity.
+  See `docs/grain/recovery.md` for the safe migration path.
 - A manual state DB reset must also clear the separate cache DB, otherwise
   infinite own-vote records for epoch 0 remain and fence the fresh chain.
   The test restart script now removes `db*_cache` together with state.
@@ -269,7 +283,7 @@ is accepted. Different targets at one height are a fork.
   block-cert priority, stale abort, multiple abort targets, restart vote cache,
   sync of an abort target.
 - Round recovery after node outages/partitions uses the per-height infinite
-  slots, HB/head-cert catch-up, periodic offer/BlockCERT rebroadcasts,
+  slots, valid-certificate/head-cert catch-up, periodic offer/BlockCERT rebroadcasts,
   own-vote repetition, head-cert repetition and attachment fetch by hash. The
   local `RoundJournal` and network `GetRoundREQ`/journal fanout were removed;
   the separate-process test is `pipeline.sh --suite recovery`. Requirements,

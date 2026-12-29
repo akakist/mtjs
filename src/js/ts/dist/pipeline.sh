@@ -409,6 +409,7 @@ run_recovery() {
     [ -f "$ROOT/b_run-node.js" ] || fail "нет $ROOT/b_run-node.js"
     [ -f "$ROOT/recovery.sh" ] || fail "нет $ROOT/recovery.sh"
     [ -f "$ROOT/recovery_query.js" ] || fail "нет $ROOT/recovery_query.js"
+    [ -f "$ROOT/recovery_tx.js" ] || fail "нет $ROOT/recovery_tx.js"
     run_script recovery recovery.sh 600
     rm -f "$CURRENT_CLUSTER_LOG"
 }
