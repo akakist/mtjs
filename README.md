@@ -70,7 +70,6 @@ Trivial HTTP server stress test comparing the **MT (Megatron)** C++ core and **M
 | **Rust (async HTTP)** | ~509,000 | Native Rust async runtime |
 | **MT Core (Pure C++)** | **~500,000** | **Custom intrusive pointers, zero-copy event bus (~2.5x faster than Boost)** |
 | **MTJS (`t_http.js` / QuickJS)** | **~380,000** | **Interpreted JS running atop MT C++ core (~1.9x faster than Boost C++)** |
-| **C++ Boost (Asio/Beast)** | ~200,000 | Standard template-heavy C++ networking |
 
 ### Blockchain Cluster Status
 * **Multi-Node Consensus:** Verified on a **10-node BFT cluster** executing deterministic state transitions, catch-up sync, and round recovery.
