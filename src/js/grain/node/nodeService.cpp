@@ -67,7 +67,6 @@
 #include <rocksdb/utilities/checkpoint.h>
 #include "s_key.h"
 #include "cells.h"
-#include "md_BlockStart.h"
 #include "md/md_SlashEvidence.h"
 
 static REF_getter<ContractHost> make_node_contract_host(const REF_getter<IDatabase> &db)
@@ -793,7 +792,6 @@ bool Node::Service::NodeMsgREQ(const bcEvent::NodeMsgREQ *m)
         case msgid::GetTxREQ:
         case msgid::PushOfferREQ:
         case msgid::ValidateBlockCERT:
-            // case msgid::ConfirmLeaderREQ:
 
         default:
             logNode("skipped in sync mode %s", msgName(msg->type));
@@ -1430,7 +1428,7 @@ void Node::Service::calc_fee_rewards_nodes(b_params &b, const REF_getter<MsgData
     auto nn = cells::getAllNodesConst(root.get(), db_state.get());
     auto local_prev_block = prev_block;
     std::set<NODE_id> ns;
-    // v2: PushOfferCERT removed.  Temporary policy: pay the current committee.
+    // v2: no offer certificate; current policy pays the committee.
     std::set<NODE_id> pay = b.meta->committe_members;
     if (local_prev_block.valid())
     {
@@ -1645,8 +1643,7 @@ static const char *CACHE_PREFIX = "___cache___";
 
 void Node::Service::data_cache_add(const THASH_id &h, const REF_getter<MsgData::Base> &p)
 {
-    // null в кеш класть нельзя: ключ не появится, а data_cache_get вернёт «нет ключа»,
-    // и флаг будет молча не выставлен. Флаги — только MsgData::Integer(1).
+    // null в кеш класть нельзя: ключ не появится, а data_cache_get вернёт «нет ключа».
     if (!p.valid())
         throw CommonError("data_cache_add: null payload for %s @#455", h.str().c_str());
 

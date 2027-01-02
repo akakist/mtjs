@@ -58,18 +58,6 @@ namespace bcEventEnum
 /// их за классы событий).
 namespace HashedData { enum Status { OK=0, NOT_FOUND=1, BAD_HASH=2 }; }
 
-/// Итог проверки блок-статуса (единая шина BlockStatusREQ/RSP).
-namespace BlockStatus
-{
-    enum Result
-    {
-        consensus_validators = 0,   // есть 2/3 за вариант — можно финализировать
-        split_validators     = 1,   // варианты не добирают кворум — сплит-пруф
-        wait_validators      = 2,   // данных мало — ждём
-        diff_consensus       = 3    // 2/3 diff-голосов — финализируем
-    };
-}
-
 namespace bcEvent
 {
     class LiteSetUplinkREQ : public Event::NoPacked {

@@ -177,7 +177,7 @@ bool Node::Service::verify_abort_block_cert(const REF_getter<MsgData::ValidateBl
         return false;
     if(bi->heart_beat->head_block_hash != target->head_block_hash)
         return false;
-    if(bi->offer_hash != target->getHash() || bi->offer_cert_hash != cert->getHash())
+    if(bi->offer_hash != target->getHash())
         return false;
     if(bi->att_data_hash.container.size()!=0)
         return false;
@@ -196,7 +196,7 @@ REF_getter<MsgData::ValidateBlockCERT> Node::Service::make_abort_block_cert(
             target->prev_root,target->new_epoch,ts,0,target->head_block_hash);
     REF_getter<MsgData::BlockInfo> bi=new MsgData::BlockInfo(
             target->new_root, THASH_id(), target->getHash(), target->prev_root,
-            hb, cert->getHash());
+            hb);
     REF_getter<MsgData::ValidateBlockCERT> lc=new MsgData::ValidateBlockCERT();
     lc->blockInfo=bi;
     lc->abort_cert=cert;

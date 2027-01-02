@@ -35,12 +35,7 @@
 #include "md/md_GetTxRSP.h"
 #include "md/md_ValidateBlockCERT.h"
 #include "md/md_BlockDiffValidateREQ.h"
-#include "md/md_UnlockRoundREQ.h"
-#include "md/md_BlockStatusREQ.h"
-#include "md/md_BlockStart.h"
 #include "md/md_Abort.h"
-#include "md/md_GetRound.h"
-#include "md/md_RoundJournal.h"
 #include "md/md_BlockCERT.h"
 
 #include "blockMeta.h"
@@ -288,7 +283,7 @@ namespace Node
         // a round whose votes were still being exchanged.
         TIME_mks journal_loaded_at;
         // The committed head certificate is repeated so a node returning
-        // from an outage can start catch-up without a GetRoundREQ fanout.
+        // from an outage can start catch-up without a journal query.
         TIME_mks last_head_cert_broadcast;
         THASH_id last_head_cert_broadcast_hash;
         // Local wall time of the last committed block.  Recovery probes must

@@ -6,11 +6,16 @@ offer per height, leader Ed25519 signed offer, `HeartBeatREQ` with head-block
 hash and valid head-certificate broadcast catch-up, broadcast
 `ValidateBlockRSP`/`BlockCERT` maps, abort
 target/evidence/offer/vote/cert, and durable own-vote fences in the infinite
-cache CF. `l_blocks` and the local `RoundJournal` were removed. The old
-BlockStart/PushOffer cert handlers remain as dead transitional message types
-and are not dispatched. Remaining items are in section 5. This document
+cache CF. `l_blocks`, the local `RoundJournal` and the old BlockStart/GetRound
+message types were removed. Remaining items are in section 5. This document
 supersedes the old `BlockStartCERT` / `PushOfferCERT` flow described in
 `CONSENSUS.md`; the old spec is kept for reference, not as the target flow.
+
+Pre-testnet wire cleanup (2027-01): obsolete `BlockStart*`, `GetRoundREQ`,
+`RoundJournal`, `UnlockRoundREQ`, `NodeSet`, `Integer` message types and the
+deprecated `blockStartCERT_hash` / `offer_cert_hash` fields were removed.
+Builds with the old IDs/fields are not wire-compatible; the testnet starts
+from a fresh genesis. Any further wire removal after launch must be versioned.
 
 ## 1. Model
 
@@ -35,8 +40,8 @@ nodes:  execute/validate -> broadcast ValidateBlockRSP
 >2/3:   ValidateBlockCERT -> commit
 ```
 
-`BlockStartREQ`, `BlockStartRSP`, `BlockStartCERT`, `PushOfferRSP` and
-`PushOfferCERT` are not part of the target flow. The set of nodes that
+The removed `BlockStartREQ/RSP/CERT`, `PushOfferRSP`, `PushOfferCERT` and
+`GetRoundREQ`/`RoundJournal` types are not part of the target flow. The set of nodes that
 answered the tx request is a liveness hint; it is not a quorum certificate and
 must not be used as safety evidence.
 
@@ -77,9 +82,6 @@ leader_ed_key_id    version of the leader's Ed25519 key
 leader_sig          Ed25519 signature over sign_hash
 ```
 
-`blockStartCERT_hash` remains only as a transitional/deprecated field and
-must be empty in v2.
-
 `offer_hash = H(packContent excluding leader_sig)`.
 `sign_hash  = H("PushOfferREQ/v1" || offer_hash)`.
 `leader_sig` is an Ed25519 signature by the leader's key version
@@ -94,12 +96,11 @@ Same as before: transaction bodies, content-addressed by hash. It is not
 signed by the leader and is fetched/received separately.
 
 ### BlockInfo
-`new_root`, `att_data_hash`, `offer_hash`, `prev_root`, `heart_beat`,
-`offer_cert_hash`.
+`new_root`, `att_data_hash`, `offer_hash`, `prev_root`, `heart_beat`.
 
-For v2 `offer_cert_hash` is empty/deprecated; it must not be used for
-rewards or acceptance. `heart_beat` is copied from the offer. BlockInfo is
-the object signed by `ValidateBlockRSP`.
+`offer_hash` is the leader offer hash for a normal block and the
+`AbortTarget` hash for an abort block. `heart_beat` is copied from the offer.
+BlockInfo is the object signed by `ValidateBlockRSP`.
 
 ### ValidateBlockRSP / ValidateBlockCERT
 Validators sign `blockInfo->getHash()` and broadcast their votes (and repeat
@@ -255,8 +256,7 @@ is accepted. Different targets at one height are a fork.
 - Slashing evidence for block equivocation and leader equivocation; current
   `SlashEvidence` only covers `ValidateBlockRSP`.
 - `leader` was removed from `HeartBeatREQ`; the offer carries its own
-  `leader`. Message types for the old BlockStart flow still exist for wire
-  compatibility but are not dispatched.
+  `leader`.
 - Attachments from leader only.
 - New leader continuation uses the one-offer lock, periodic `PushOffer`/
   `BlockCERT` rebroadcast and the stalled direct retransmission fallback.
@@ -285,7 +285,8 @@ is accepted. Different targets at one height are a fork.
 - Round recovery after node outages/partitions uses the per-height infinite
   slots, valid-certificate/head-cert catch-up, periodic offer/BlockCERT rebroadcasts,
   own-vote repetition, head-cert repetition and attachment fetch by hash. The
-  local `RoundJournal` and network `GetRoundREQ`/journal fanout were removed;
+  local `RoundJournal` and network `GetRoundREQ`/journal fanout were removed
+  together with their message types;
   the separate-process test is `pipeline.sh --suite recovery`. Requirements,
   current behavior and remaining gaps are in
   [docs/grain/recovery.md](docs/grain/recovery.md).

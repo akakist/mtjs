@@ -191,7 +191,8 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
     // Батч — общий на ноду и может содержать остатки прошлой попытки/раунда.
     // Исполнение должно начинаться с чистого батча, иначе new_root зависит
     // от истории ноды, а не от (prev_root, offer).
-    // Батч чистится в PushOfferCERT — на границе получения серта оффера.
+    // Батч очищается перед исполнением, чтобы new_root не зависел от
+    // истории предыдущих попыток.
     auto prev_root_hash=prev_root_hash_Z();
     b_params b;
     b.meta=getMetaFull();
@@ -262,8 +263,8 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
             }
             // меркл-узлы проверки остались в chk/chk2 и уже выброшены
         }
-        // No offer certificate in v2: rewards fall back to the committee in
-        // calc_fee_rewards_nodes; BlockInfo.offer_cert_hash stays empty.
+        // No offer certificate in v2: rewards are committee-based
+        // (calc_fee_rewards_nodes).
         db_to_save_Z.clear();
         local_deletes.clear();
         rl.processed=true;
@@ -315,7 +316,7 @@ void Node::Service::process_offer(const REF_getter<MsgData::PushOfferREQ> & offe
         }
 
         DBG(logNode("in blockinfo atthash %s",b.att_data->getHash().str().c_str());)
-        REF_getter<MsgData::BlockInfo> blockInfo = new MsgData::BlockInfo(new_root_hash,b.att_data->getHash(), offer->getHash(),prev_root_hash_Z(),b.hb,THASH_id());
+        REF_getter<MsgData::BlockInfo> blockInfo = new MsgData::BlockInfo(new_root_hash,b.att_data->getHash(), offer->getHash(),prev_root_hash_Z(),b.hb);
         DBG(logNode("process_offer: blockInfo %s",blockInfo->dump().c_str()));
         DBG(logNode("process_offer: blockInfo %s",blockInfo->getHash().str().c_str()));
 

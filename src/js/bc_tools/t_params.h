@@ -9,16 +9,12 @@
 #include <cstdint>
 #include "FeesSnapshot.h"
 #include "emit_pack.h"
-#include "md_BlockStatusREQ.h"
 struct b_params
 {
     b_params(): att_data(new MsgData::attachment_data()) {}
-    // IDatabase* db;
-    // REF_getter<MsgData::BlockStatusREQ> blockStatusREQ;
     REF_getter<MsgData::PushOfferREQ> pushOfferREQ = nullptr;
     REF_getter<MsgData::HeartBeatREQ> hb = nullptr;
     REF_getter<MsgData::attachment_data> att_data = nullptr;
-    // Серт оффера, зафиксированный в BlockInfo (источник наград)
     i128 node_rewards;
     REF_getter<BlockMetaFull> meta = nullptr;
     FeesSnapshot fees;

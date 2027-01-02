@@ -70,9 +70,6 @@ log_chain_height() {
 count_aborts() {
     grep -h 'abort: commit target' node_*.log 2>/dev/null | wc -l
 }
-count_requests() {
-    grep -h 'GetRoundREQ: request' node_*.log 2>/dev/null | wc -l
-}
 round_state_persist_count() {
     grep -h -c 'RoundState persisted' node_*.log 2>/dev/null | awk '{s+=$1} END {print s+0}'
 }
@@ -234,7 +231,6 @@ done
 [ "${#KILL_ORDER[@]}" -gt 0 ] || fail "no kill candidates"
 
 ABORTS_BEFORE="$(count_aborts)"
-REQUESTS_BEFORE="$(count_requests)"
 KILLED=()
 PREV="$(chain_height)"
 
@@ -265,7 +261,7 @@ done
 [ -n "${STALL_H:-}" ] || fail "chain did not stop after sequential node stops (killed ${KILLED[*]:-none})"
 [ "${#KILLED[@]}" -eq 4 ] || fail "chain stopped after ${#KILLED[@]} kills, expected 4 for 10 nodes with >2/3 quorum"
 
-echo "recovery: stalled at height $STALL_H; killed ${KILLED[*]} (aborts=$ABORTS_BEFORE, requests=$REQUESTS_BEFORE)"
+echo "recovery: stalled at height $STALL_H; killed ${KILLED[*]} (aborts=$ABORTS_BEFORE)"
 
 # While six nodes are alive there is no quorum.  Submit a contract-deploy tx
 # from a live node; it carries attachment_data (the contract source), so the
@@ -314,15 +310,11 @@ wait_all_caught_up 60 || fail "not all nodes caught up at the end"
 
 H="$(chain_height)"
 ABORTS_AFTER="$(count_aborts)"
-REQUESTS_AFTER="$(count_requests)"
 
 [ "$ABORTS_AFTER" = "$ABORTS_BEFORE" ] \
     || fail "recovery created an abort (before=$ABORTS_BEFORE after=$ABORTS_AFTER)"
-if [ "$REQUESTS_AFTER" -le "$REQUESTS_BEFORE" ]; then
-    echo "recovery: note: no GetRoundREQ was needed (height advanced normally)"
-fi
 
-echo "recovery: OK stalls=${#KILLED[@]} height $STALL_H -> $H, requests $REQUESTS_BEFORE -> $REQUESTS_AFTER, aborts unchanged"
+echo "recovery: OK stalls=${#KILLED[@]} height $STALL_H -> $H, aborts unchanged"
 
 # Second phase: freeze the live chain at a freshly persisted active round,
 # then kill all ten nodes and restart them.  The round-state marker is polled at
@@ -330,7 +322,6 @@ echo "recovery: OK stalls=${#KILLED[@]} height $STALL_H -> $H, requests $REQUEST
 # between the marker and the stop.
 echo "recovery: full-restart phase"
 ABORTS_STAGE_BEFORE="$(count_aborts)"
-REQUESTS_STAGE_BEFORE="$(count_requests)"
 LOADED_BEFORE="$(round_state_load_count)"
 JSTART="$(round_state_persist_count)"
 wait_round_state_persist "$JSTART" || fail "no RoundState persisted before full restart"
@@ -353,9 +344,8 @@ wait_chain_resume "$STALL2_H" || fail "chain did not resume after full restart"
 wait_all_caught_up 180 || fail "not all nodes caught up after full restart"
 H="$(chain_height)"
 ABORTS_STAGE_AFTER="$(count_aborts)"
-REQUESTS_STAGE_AFTER="$(count_requests)"
 [ "$ABORTS_STAGE_AFTER" = "$ABORTS_STAGE_BEFORE" ] \
     || fail "full restart created an abort (before=$ABORTS_STAGE_BEFORE after=$ABORTS_STAGE_AFTER)"
 LOADED="$(round_state_load_count)"
 [ "$LOADED" -gt "$LOADED_BEFORE" ] || fail "no node reloaded a saved round state on full restart"
-echo "recovery: full restart OK height $STALL2_H -> $H, loaded round states $LOADED_BEFORE -> $LOADED, requests $REQUESTS_STAGE_BEFORE -> $REQUESTS_STAGE_AFTER, aborts $ABORTS_STAGE_BEFORE -> $ABORTS_STAGE_AFTER"
+echo "recovery: full restart OK height $STALL2_H -> $H, loaded round states $LOADED_BEFORE -> $LOADED, aborts $ABORTS_STAGE_BEFORE -> $ABORTS_STAGE_AFTER"

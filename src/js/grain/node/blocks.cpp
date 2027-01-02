@@ -600,7 +600,7 @@ void add_accepted(const REF_getter<MsgData::ValidateBlockRSP> &r,  const NODE_id
             return;
         }
     }
-    // A vote can be replayed (GetRoundREQ, retransmission, self-loopback).
+    // A vote can be replayed (retransmission, self-loopback).
     // It is the same signature and stake, not a second vote: adding the
     // signature to the aggregate again would corrupt it.
     if(accepted[h]->node_validators.count(n))
@@ -1037,6 +1037,10 @@ void Node::Service::commit_block_cert_if_current(const REF_getter<MsgData::Valid
     if(cert->blockInfo->heart_beat->new_epoch != epoch_current()
        || cert->blockInfo->prev_root != prev_root_hash_Z())
         return;
+
+    auto mf=getMetaFull();
+
+    if(this_node_name==mf->leader().name)
     {
         std::vector<std::string> nnn;
         for(auto& z: cert->node_validators)
@@ -1047,7 +1051,6 @@ void Node::Service::commit_block_cert_if_current(const REF_getter<MsgData::Valid
 
     }
 
-    auto mf=getMetaFull();
     const int64_t ep=epoch_current();
     auto &rl=local_round(ep);
     if(rl.processed || rl.diff_applied)

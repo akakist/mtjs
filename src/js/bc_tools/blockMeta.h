@@ -5,8 +5,9 @@
 #include "tree.h"
 #include "time_types.h"
 
-/// Половина слота: лидер рассылает новые субблоки только до этой границы
-/// (ROUND_DURATION = 5с в md_BlockStatusREQ.h → 2.5с).
+/// Длительность раунда/слота консенсуса.
+static constexpr int64_t ROUND_DURATION = 5000000;
+/// Половина слота: лидер рассылает новые субблоки только до этой границы.
 static constexpr int64_t SUBBLOCK_WINDOW_MKS = 2500000;
 /// Если tx нет, раунд завершаем раньше — отдельный короткий дедлайн (1с).
 static constexpr int64_t EMPTY_ROUND_WINDOW_MKS = 1000000;
@@ -81,7 +82,7 @@ struct BlockMetaFull: public Refcountable
     NodeElement& leader()
     {
         // Лидер меняется по раундам (и по слотам внутри раунда), а не фиксирован.
-        // Мёртвый лидер иначе блокирует высоту навсегда: BlockStartREQ некому слать.
+        // Мёртвый лидер иначе блокирует высоту навсегда.
         size_t n=committee_vne.size();
         if(!n)
             return committee_vne[0];

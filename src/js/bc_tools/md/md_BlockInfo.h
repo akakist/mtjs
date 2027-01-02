@@ -23,22 +23,19 @@ namespace MsgData
         const THASH_id & _att_hash,
         const THASH_id & _offer_hash,
         const THASH_id & _prev_root,
-        const REF_getter<HeartBeatREQ> &_heart_beat,
-        const THASH_id & _offer_cert_hash
+        const REF_getter<HeartBeatREQ> &_heart_beat
         ):Base(msgid::BlockInfo),
         new_root_hash1(_new_root_hash),
         att_data_hash(_att_hash),
         offer_hash(_offer_hash),
         prev_root(_prev_root),
-        heart_beat(_heart_beat),
-        offer_cert_hash(_offer_cert_hash)
+        heart_beat(_heart_beat)
         {
         }
         THASH_id new_root_hash1;
         THASH_id att_data_hash;
-        THASH_id offer_hash;   // хеш оффера лидера (hb+ts+тела tx)
+        THASH_id offer_hash;   // v2: hash of the leader offer; abort block: hash of AbortTarget
         THASH_id prev_root;    // база блока
-        THASH_id offer_cert_hash; // хеш PushOfferCERT: фиксирует, КТО подписал оффер (для наград/слэша)
         REF_getter<HeartBeatREQ> heart_beat;
 
         std::string dump()
@@ -48,8 +45,7 @@ namespace MsgData
             +" att_data_hash:" +att_data_hash.str()
             +" offer_hash:" +offer_hash.str()
             +" prev_root:" +prev_root.str()
-            +" heart_beat:" +heart_beat->getHash().str()
-            +" offer_cert_hash:" +offer_cert_hash.str();
+            +" heart_beat:" +heart_beat->getHash().str();
             return s;
             
         }
@@ -63,7 +59,6 @@ namespace MsgData
             b<<att_data_hash;
             b<<offer_hash;
             b<<prev_root;
-            b<<offer_cert_hash;
             b<<heart_beat;
         }
         void unpack(inBuffer& b) final
@@ -74,7 +69,6 @@ namespace MsgData
             b>>att_data_hash;
             b>>offer_hash;
             b>>prev_root;
-            b>>offer_cert_hash;
             b>>heart_beat;
         }
 

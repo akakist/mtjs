@@ -128,8 +128,14 @@ void Node::Service::ALARM_BLOCK_START_END()
             if(leaderFound && !groupB.empty() && groupBHasCommittee && ekid)
             {
                 REF_getter<MsgData::TxCollection> txB=new MsgData::TxCollection;
+                // Make B's signed content distinct even when both tx collections
+                // are empty.  An empty SlashEvidence is a normal message and is
+                // ignored by apply_slash_evidence (<2 votes); no test-only wire
+                // field is needed.
+                REF_getter<MsgData::SlashEvidence> emptyEvidenceB=new MsgData::SlashEvidence;
                 data_cache_add(txA->getHash(),txA.get());
                 data_cache_add(txB->getHash(),txB.get());
+                data_cache_add(emptyEvidenceB->getHash(),emptyEvidenceB.get());
 
                 REF_getter<MsgData::PushOfferREQ> offerA=new MsgData::PushOfferREQ;
                 offerA->hb=hb;
@@ -140,11 +146,10 @@ void Node::Service::ALARM_BLOCK_START_END()
 
                 REF_getter<MsgData::PushOfferREQ> offerB=new MsgData::PushOfferREQ;
                 offerB->hb=hb;
-                // Same HB, but the deprecated v1 field makes the signed
-                // content distinct even when both tx collections are empty.
-                // This is a test-only leader-equivocation hook; receivers do
-                // not require the field to be empty.
-                offerB->blockStartCERT_hash=hb->getHash();
+                // Same HB, but the empty slash evidence changes the signed
+                // content even when both tx collections are empty.  This is a
+                // test-only leader-equivocation hook; execution ignores it.
+                offerB->slash_evidence.push_back(emptyEvidenceB->getHash());
                 offerB->leader=this_node_name;
                 offerB->txs_hash=txB->getHash();
                 offerB->leader_ed_key_id=*ekid;
@@ -154,6 +159,7 @@ void Node::Service::ALARM_BLOCK_START_END()
                 // candidate; both are content-addressed and harmless.
                 broadcast_MsgEvent_via_broadcaster(txA.get(),mf->tree_all_nodes);
                 broadcast_MsgEvent_via_broadcaster(txB.get(),mf->tree_all_nodes);
+                broadcast_MsgEvent_via_broadcaster(emptyEvidenceB.get(),mf->tree_all_nodes);
 
                 slot_put(ep,"offer",offerA);
                 TreeNode treeA=buildTree(groupA);

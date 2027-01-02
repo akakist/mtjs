@@ -65,22 +65,15 @@ namespace msgid
         GetGranuleREQ, GetGranuleRSP,
         ScanREQ, ScanRSP,
         GetNodesREQ, GetNodesRSP,
-        UnlockRoundREQ,
-        Round,
-        Integer,
-        BlockStartREQ,BlockStartRSP,BlockStartCERT,
-        BlockCERT,
+                BlockCERT,
         PushOfferREQ,
         TxCollection,
-        NodeSet,
-        SlashEvidence,
+                SlashEvidence,
         AbortTarget,
         AbortEvidence,
         AbortOffer,
         AbortTargetRSP,
         AbortTargetCERT,
-        GetRoundREQ,
-        RoundJournal,
-    };
+            };
 
 }

@@ -48,8 +48,7 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
 - Каждому новому `throw` даём искомый маркер вида `@#NNN` (нумерация сквозная) —
   в редакторе ищется `@#4` и сразу видны все места.
 - Штатные ожидания (идёт sync, `last` не выставлен, пустая цепочка) — лог + выход, не исключение.
-- `data_cache_add(k, nullptr)` **запрещён** (бросает): флаг с null-ом молча не выставится.
-  Флаги в кеше — только `MsgData::Integer(1)`.
+- `data_cache_add(k, nullptr)` **запрещён** (бросает): ключ с null-ом молча не появится.
 - `REF_getter::operator->` в дебаге бросает на null: где ключ обязан быть — `[]` + `->`, а не `find` + проверки.
 - `XTRY`/`XPASS` (`MUTEX_INSPECTOR_DEBUG`) — только на время поиска бага; именно они разматывают стек в лог.
 
@@ -69,9 +68,6 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
 2. **Живость** (`8c45a47`): `last_update` (TIME_mks) по подписанному alive-сету (пинг BLS).
    - PingRSP подписан BLS; полей `agg_alive_sig`/`alive_validators` в коде пока НЕТ
      (в `BlockAcceptedREQ` их нет) — пинг-серт в блоке ещё не реализован.
-   - `mark_activity` (execute_block): alive-сет = `b.meta->committe_members` (детерминированный
-     комитет из состояния, а НЕ `prev_block->node_validators` — иначе корни разъезжаются);
-     для него → `activity._update_time` (GC) + `node.last_update` (кэш).
    - vne = `enabled && node_active`; `node_active`: `last_update==0` → true (sentinel «ещё не пинговал»),
      иначе `block_ts - last_update <= 60с`.
    - Лидер: `BlockMetaFull::leader()` = `committee_vne[round % n]`; в норме round=0 (лидер стабилен), ротация включается только при простое.
@@ -100,9 +96,7 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
   Ключ/вход меты — `(prev_block->getHash(), round)`, а не `(state_root, round)`.
   Комитет выбирать детерминированно из `prev_block->node_validators` с фильтром
   текущих eligible и детерминированным fallback, без хеш-шаффла из enabled.
-  В проверке оффера/HB требовать `hb->head_block_cert == prev_block->getHash()`.
-  После реализации актуализировать пункт «Свежие архитектурные решения» про
-  `mark_activity`/комитет из состояния.
+  В проверке оффера/HB требовать `hb->head_block_hash == prev_block->getHash()`.
 
 ## Текущий консенсус (ветка `main`)
 
@@ -112,9 +106,8 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
   `db_to_save_Z` чистится перед исполнением, дерево сверяется свёрткой с `prev_root`
   (при расхождении — перезагрузка корневой гранулы, иначе sync).
 - **Одно исполнение на `(prev_root, round)`** — флаг `processed`; повторный
-  `PushOfferCERT` не переисполняет блок.
-- **Награды** — подписантам `PushOfferCERT` ∩ комитет; серт зафиксирован в
-  `BlockInfo.offer_cert_hash`, поэтому набор детерминирован.
+  `PushOfferREQ` не переисполняет блок.
+- **Награды** — committee-based в v2 (PushOfferCERT и offer_cert_hash удалены).
 - **Приём голосов**: в серт попадают только подписанты со стейком >= `minstake`
   (`add_accepted`); дерево бродкаста при этом включает ВСЕ ноды.
 - **Аттач** рассылают все валидаторы, дедуп per-node по хешу; отсутствие аттача —
@@ -367,8 +360,8 @@ cp genesis.json storage/ && cp keys_test.json storage/ && cp keys_test.json gym/
 
 - [x] **Версии ключей ноды (ротация через добавление ключа).** Сделано:
   ключи добавляются версиями (`bc_node` хранит vector); в сертах
-  `map<NODE_id, uint32_t keyId>`; голоса `BlockStartRSP`, `PushOfferRSP` и
-  `ValidateBlockRSP` несут `keyId`, проверка берёт pk этой версии из состояния
+  `map<NODE_id, uint32_t keyId>`; голос `ValidateBlockRSP` несёт `keyId`,
+  проверка берёт pk этой версии из состояния
   на базе серта; `node_update` добавляет новый ключ с PoP. Старые версии
   остаются валидными (смешанный агрегат в момент ротации сходится). Спека:
   CONSENSUS.md, «Key versions (rotation by adding keys)». Тест на ротацию

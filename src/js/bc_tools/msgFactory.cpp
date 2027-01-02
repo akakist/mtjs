@@ -35,15 +35,10 @@
 #include "md/md_GetGranuleRSP.h"
 #include "md/md_ScanREQ.h"
 #include "md/md_ScanRSP.h"
-#include "md/md_UnlockRoundREQ.h"
-#include "md/md_BlockStatusREQ.h"
 #include "md/md_BlockDiffValidateREQ.h"
 #include "md/md_PushOffer.h"
 #include "md/md_TxCollection.h"
-#include "md/md_BlockStart.h"
 #include "md/md_Abort.h"
-#include "md/md_GetRound.h"
-#include "md/md_RoundJournal.h"
 
 
 
@@ -83,12 +78,7 @@ MsgFactory::MsgFactory()
     registerMsg(msgid::ScanRSP, MsgData::ScanRSP::construct);
     registerMsg(msgid::GetNodesREQ, MsgData::GetNodesREQ::construct);
     registerMsg(msgid::GetNodesRSP, MsgData::GetNodesRSP::construct);
-    registerMsg(msgid::UnlockRoundREQ, MsgData::UnlockRoundREQ::construct);
     registerMsg(msgid::BlockInfo, MsgData::BlockInfo::construct);
-    registerMsg(msgid::Integer, MsgData::Integer::construct);
-    registerMsg(msgid::BlockStartREQ, MsgData::BlockStartREQ::construct);
-    registerMsg(msgid::BlockStartRSP, MsgData::BlockStartRSP::construct);
-    registerMsg(msgid::BlockStartCERT, MsgData::BlockStartCERT::construct);
     registerMsg(msgid::PushOfferREQ, MsgData::PushOfferREQ::construct);
     registerMsg(msgid::TxCollection, MsgData::TxCollection::construct);
     registerMsg(msgid::AbortTarget, MsgData::AbortTarget::construct);
@@ -96,6 +86,4 @@ MsgFactory::MsgFactory()
     registerMsg(msgid::AbortOffer, MsgData::AbortOffer::construct);
     registerMsg(msgid::AbortTargetRSP, MsgData::AbortTargetRSP::construct);
     registerMsg(msgid::AbortTargetCERT, MsgData::AbortTargetCERT::construct);
-    registerMsg(msgid::GetRoundREQ, MsgData::GetRoundREQ::construct);
-    registerMsg(msgid::RoundJournal, MsgData::RoundJournal::construct);
 }

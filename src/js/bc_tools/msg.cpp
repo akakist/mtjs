@@ -52,23 +52,13 @@ const char *msgName(int id)
     case msgid::CallViewRSP: return "CallViewRSP";
     case msgid::GetGranuleREQ: return "GetGranuleREQ";
     case msgid::GetGranuleRSP: return "GetGranuleRSP";    
-    case msgid::UnlockRoundREQ: return "UnlockRoundREQ";
-    // case msgid::BlockStatusREQ: return "BlockStatusREQ";
-    case msgid::Round: return "Round";
-    case msgid::Integer: return "Integer";
-    case msgid::BlockStartCERT: return "BlockStartCERT";
-    case msgid::BlockStartREQ: return "BlockStartREQ";
-    case msgid::BlockStartRSP: return "BlockStartRSP";
     case msgid::PushOfferREQ: return "PushOfferREQ";
     case msgid::TxCollection: return "TxCollection";
-    case msgid::NodeSet: return "NodeSet";
     case msgid::AbortTarget: return "AbortTarget";
     case msgid::AbortEvidence: return "AbortEvidence";
     case msgid::AbortOffer: return "AbortOffer";
     case msgid::AbortTargetRSP: return "AbortTargetRSP";
     case msgid::AbortTargetCERT: return "AbortTargetCERT";
-    case msgid::GetRoundREQ: return "GetRoundREQ";
-    case msgid::RoundJournal: return "RoundJournal";
     default:
         return "unknown";
     }

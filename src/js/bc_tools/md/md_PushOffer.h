@@ -7,16 +7,14 @@ namespace MsgData
     {
         // Content hash: everything except leader_sig.  The signature is
         // verified over getSignHash(), so it must not be part of the content
-        // identity.  The old BlockStartCERT flow kept blockStartCERT_hash;
-        // v2 leaves it empty and will remove it in a later migration.
+        // identity.
         PushOfferREQ():Base(msgid::PushOfferREQ){}
         static Base* construct() { return new PushOfferREQ(); }
 
-        THASH_id blockStartCERT_hash;   // deprecated (v1); empty in v2
-        REF_getter<HeartBeatREQ> hb;    // v2: base/epoch/round/leader/head cert
+        REF_getter<HeartBeatREQ> hb;    // v2: base/epoch/round/head block hash
         THASH_id txs_hash;              // hash of TxCollection
         std::vector<THASH_id> slash_evidence;
-        NODE_id leader;                 // v2: signer/proposer (hb.leader is provenance)
+        NODE_id leader;                 // v2: signer/proposer
         uint32_t leader_ed_key_id = 0;
         std::string leader_sig;         // Ed25519 over getSignHash()
 
@@ -25,7 +23,6 @@ namespace MsgData
         {
             MUTEX_INSPECTOR;
             Base::pack(b);
-            b << blockStartCERT_hash;
             b << hb;
             b << txs_hash;
             b << slash_evidence;
@@ -59,7 +56,6 @@ namespace MsgData
         {
             MUTEX_INSPECTOR;
             Base::unpack(b);
-            b >> blockStartCERT_hash;
             b >> hb;
             b >> txs_hash;
             b >> slash_evidence;
